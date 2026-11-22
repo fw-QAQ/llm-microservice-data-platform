@@ -1,0 +1,23 @@
+
+@PACKAGE_INIT@
+
+include(CMakeFindDependencyMacro)
+
+# 加载公共依赖
+find_dependency(Threads)
+find_dependency(PkgConfig)
+pkg_check_modules(JSONCPP REQUIRED IMPORTED_TARGET jsoncpp)
+
+# 加载我们自己的依赖查找模块
+include(
+    "${CMAKE_CURRENT_LIST_DIR}/modules/Finddepends.cmake"
+)
+
+bite_scaffold_find_depends()
+
+# 加载导出的静态库 Target
+include(
+    "${CMAKE_CURRENT_LIST_DIR}/bite_scaffoldTargets.cmake"
+)
+
+check_required_components(bite_scaffold)
