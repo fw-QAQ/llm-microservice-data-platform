@@ -82,7 +82,8 @@ void ChatSDK::registerAllProvider(
         // API 模型
         if (std::dynamic_pointer_cast<ApiConfig>(config)) {
 
-            if (modelName == "deepseek-flash") {
+            // 同一 Provider 支持两种显式模型名，保留原有 deepseek-flash 行为。
+            if (modelName == "deepseek-flash" || modelName == "deepseek-chat") {
 
                 provider =
                     std::make_unique<DeepSeekProvider>();
@@ -206,7 +207,7 @@ bool ChatSDK::apiProviderInit(
 
     if (!apiConfig->endpoint.empty()) {
 
-        if (modelName == "deepseek-flash") {
+        if (modelName == "deepseek-flash" || modelName == "deepseek-chat") {
 
             modelParams["base_url"] =
                 apiConfig->endpoint;

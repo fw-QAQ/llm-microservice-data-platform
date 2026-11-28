@@ -15,6 +15,13 @@ namespace ai_chat_sdk {
 bool DeepSeekProvider::initModel(
     const std::map<std::string, std::string> &model_config) {
   _isAvailable = false;
+  // 模型名必须与 SDK 注册名一致，不能把 deepseek-chat 请求悄悄发给其他模型。
+  const auto model = model_config.find("model_name");
+  modelName = model == model_config.end() ? "deepseek-flash" : model->second;
+  if (modelName != "deepseek-flash" && modelName != "deepseek-chat") {
+    ERR("Unsupported DeepSeek model name");
+    return false;
+  }
   auto it = model_config.find("api_key");
 
   if (it == model_config.end() || it->second.empty()) {
@@ -43,10 +50,11 @@ bool DeepSeekProvider::initModel(
 bool DeepSeekProvider::isAvailable() { return _isAvailable; }
 
 // 返回模型名称
-std::string DeepSeekProvider::getModelName() const { return "deepseek-flash"; }
+std::string DeepSeekProvider::getModelName() const { return modelName; }
 
 // 返回模型描述
 std::string DeepSeekProvider::getModelDesc() const {
+  if (modelName == "deepseek-chat") return "DeepSeek 通用对话模型";
   return "DeepSeek-4.1-flash 模型是深度求索公司基于 DeepSeek 4.1 "
          "模型的快速响应模型，支持实时对话。";
 }

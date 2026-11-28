@@ -27,6 +27,10 @@ public:
         const std::map<std::string, std::string>& request_param,
         std::function<void(const std::string&, bool)> callback
     ) override;
+
+private:
+    // 实际请求体使用初始化时选择的模型名，兼容未传 model_name 的原调用方。
+    std::string modelName = "deepseek-flash";
 };
 
 } // namespace ai_chat_sdk

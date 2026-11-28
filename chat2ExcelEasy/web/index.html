@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#167d73">
+  <meta name="description" content="Chat2Excel，基于 AI 的 Excel 数据分析助手。">
+  <title>Chat2Excel · Excel 数据分析助手</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="vendor/highlight-theme.min.css">
+  <link rel="stylesheet" href="styles.css">
+  <script defer src="vendor/marked.umd.js"></script>
+  <script defer src="vendor/purify.min.js"></script>
+  <script defer src="vendor/highlight.min.js"></script>
+  <script defer src="config.js"></script>
+  <script defer src="sse.js"></script>
+  <script defer src="markdown.js"></script>
+  <script defer src="app.js"></script>
+</head>
+<body>
+  <main class="app-shell">
+    <header class="page-header">
+      <div class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 28 28" fill="none"><rect x="4" y="3" width="20" height="22" rx="5" stroke="currentColor" stroke-width="1.7"/><path d="M4 11h20M11 11v14M17 11v14M4 18h20" stroke="currentColor" stroke-width="1.5"/><path d="m11 6 2 2 4-4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </div>
+      <h1>Chat2Excel</h1>
+      <p>基于AI的Excel数据分析助手,上传您的Excel文件,即可获得智能化的数据分析和建议</p>
+    </header>
+
+    <section class="upload-panel" aria-label="上传 Excel 文件">
+      <div class="upload-row">
+        <input id="fileInput" type="file" accept=".xlsx" hidden>
+        <button id="chooseFile" class="file-button" type="button">
+          <svg viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="M10 13V3m0 0L6.5 6.5M10 3l3.5 3.5M4 12v4a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1v-4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <span id="chooseLabel">选择文件</span>
+        </button>
+        <label class="sr-only" for="filePath">已选择的 Excel 文件</label>
+        <input id="filePath" class="file-path" type="text" readonly placeholder="请选择您的 Excel 文件" title="浏览器保护本地路径隐私，此处仅显示文件名">
+        <span class="file-format">.XLSX</span>
+      </div>
+      <div class="upload-meta">
+        <span id="fileStatus">支持 .xlsx 格式，选择后自动上传</span>
+        <span id="healthStatus" class="connection" data-state="checking"><i aria-hidden="true"></i><span>正在连接服务</span></span>
+      </div>
+    </section>
+
+    <section class="chat-panel" aria-label="Excel 分析对话">
+      <div class="chat-heading"><span><i class="spark" aria-hidden="true">✧</i> 数据分析对话</span><span class="model-tag">AI 助手</span></div>
+      <div class="message-region">
+        <div id="messages" class="messages" role="log" aria-label="对话消息" aria-live="off" tabindex="0">
+          <div id="emptyState" class="empty-state">
+            <div class="empty-icon" aria-hidden="true">✧</div>
+            <h2>让数据告诉你答案</h2>
+            <p>上传一份 Excel，开始探索数据中的发现。</p>
+            <div class="suggestions" aria-label="示例问题">
+              <button type="button" data-question="请概括这份表格的主要内容，并给出关键数据洞察。"><span>概览数据</span><small>快速了解表格内容</small></button>
+              <button type="button" data-question="请找出数据中的最高值、最低值和异常情况，并解释其特点。"><span>发现规律</span><small>定位趋势与异常</small></button>
+              <button type="button" data-question="请基于这份数据给出具体、可行的改进建议。"><span>获取建议</span><small>把分析变成行动</small></button>
+            </div>
+          </div>
+        </div>
+        <button id="jumpBottom" class="jump-bottom" type="button" hidden>↓ 回到最新消息</button>
+      </div>
+      <form id="messageForm" class="composer">
+        <div class="input-wrap">
+          <label class="sr-only" for="messageInput">输入分析问题</label>
+          <textarea id="messageInput" rows="2" maxlength="4000" placeholder="请输入您的消息...(Enter发送，Shift+Enter换行)" aria-describedby="inputHelp charCount"></textarea>
+          <div class="send-column">
+            <button id="sendButton" class="send-button" type="submit" disabled><span id="sendLabel">发送</span><svg id="sendIcon" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="m4 10 6-6 6 6M10 4v12" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+            <span id="charCount" class="char-count" aria-live="off">0/2000</span>
+          </div>
+        </div>
+        <div class="composer-meta"><span id="inputHelp">先上传 Excel，再输入您的问题</span><span>Enter 发送 · Shift+Enter 换行</span></div>
+      </form>
+    </section>
+    <p id="notice" class="notice" role="status" aria-live="polite"></p>
+    <footer class="page-footer">由 AI 辅助分析，请结合原始数据核对结果。</footer>
+    <noscript><p class="notice error">请启用 JavaScript 后使用上传与对话功能。</p></noscript>
+  </main>
+</body>
+</html>

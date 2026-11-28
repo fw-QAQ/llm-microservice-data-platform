@@ -18,3 +18,6 @@ compile_commands.json
 /cpp-microservice-scaffold/test/etcd/discovery
 /cpp-microservice-scaffold/test/fdfs/test
 /cpp-microservice-scaffold/test/util/string_test
+
+# HTTP 服务接收的运行时 Excel 文件。
+/chat2ExcelEasy/source/excelFile/
