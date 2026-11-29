@@ -1,0 +1,155 @@
+#include <array>
+#include <exception>
+#include <limits>
+#include <memory>
+#include <string>
+#include <utility>
+
+#include <gtest/gtest.h>
+
+#include "errorHandler.h"
+
+namespace chat2Data {
+namespace {
+
+TEST(ErrorHandlerTest, SuccessHasZeroCodeAndExpectedDescription) {
+    EXPECT_EQ(static_cast<int>(ErrorCode::SUCCESS), 0);
+    EXPECT_EQ(error2String(ErrorCode::SUCCESS), "操作成功");
+    EXPECT_EQ(getServiceName(ErrorCode::SUCCESS), "操作成功");
+}
+
+TEST(ErrorHandlerTest, UndefinedCodesHaveUnknownDescription) {
+    // 所有服务错误码当前均未定义，不能因落入服务区间而获得成功描述。
+    for (int value = 100; value <= 799; ++value) {
+        SCOPED_TRACE(value);
+        EXPECT_EQ(error2String(static_cast<ErrorCode>(value)), "未知错误");
+    }
+
+    const std::array<int, 6> unknownCodes = {{
+        std::numeric_limits<int>::min(), -1, 1, 99, 800, std::numeric_limits<int>::max(),
+    }};
+    for (const auto value : unknownCodes) {
+        SCOPED_TRACE(value);
+        EXPECT_EQ(error2String(static_cast<ErrorCode>(value)), "未知错误");
+    }
+}
+
+TEST(ErrorHandlerTest, ServiceNamesIncludeBothRangeBoundaries) {
+    struct ServiceExpectation {
+        int firstCode;  // 待验证服务区间的下界。
+        int lastCode;  // 待验证服务区间的上界。
+        const char* serviceName;  // 该区间预期返回的服务名称。
+    };
+    const std::array<ServiceExpectation, 7> services = {{
+        {100, 199, "userService"},
+        {200, 299, "fileService"},
+        {300, 399, "dbService"},
+        {400, 499, "excelService"},
+        {500, 599, "notifyService"},
+        {600, 699, "aiService"},
+        {700, 799, "gatewayService"},
+    }};
+
+    for (const auto& service : services) {
+        for (int value = service.firstCode; value <= service.lastCode; ++value) {
+            SCOPED_TRACE(value);
+            EXPECT_EQ(getServiceName(static_cast<ErrorCode>(value)), service.serviceName);
+        }
+    }
+}
+
+TEST(ErrorHandlerTest, ValuesOutsideAllServiceRangesHaveUnknownService) {
+    const std::array<int, 6> unknownCodes = {{
+        std::numeric_limits<int>::min(), -1, 1, 99, 800, std::numeric_limits<int>::max(),
+    }};
+    for (const auto value : unknownCodes) {
+        SCOPED_TRACE(value);
+        EXPECT_EQ(getServiceName(static_cast<ErrorCode>(value)), "未知服务");
+    }
+}
+
+TEST(Chat2DataExceptionTest, FormatsSuccessfulOperation) {
+    const Chat2DataException exception(ErrorCode::SUCCESS);
+    EXPECT_STREQ(exception.what(), "[操作成功]: 操作成功");
+}
+
+TEST(Chat2DataExceptionTest, ReturnsOriginalSuccessServiceAndUnknownCodes) {
+    const std::array<int, 12> codes = {{
+        std::numeric_limits<int>::min(), -1, 0, 99, 100, 199, 400, 699, 700, 799, 800,
+        std::numeric_limits<int>::max(),
+    }};
+    for (const auto value : codes) {
+        SCOPED_TRACE(value);
+        const auto errorCode = static_cast<ErrorCode>(value);
+        const Chat2DataException exception(errorCode);
+        EXPECT_EQ(exception.getErrorCode(), errorCode);
+    }
+}
+
+TEST(Chat2DataExceptionTest, CanReadErrorCodeWhenCaught) {
+    const auto errorCode = static_cast<ErrorCode>(700);
+    try {
+        throw Chat2DataException(errorCode);
+    } catch (const Chat2DataException& exception) {
+        EXPECT_EQ(exception.getErrorCode(), errorCode);
+        EXPECT_STREQ(exception.what(), "[gatewayService]: 未知错误");
+        return;
+    }
+    FAIL() << "Chat2DataException was not caught";
+}
+
+TEST(Chat2DataExceptionTest, FormatsMessagesForEveryService) {
+    const std::array<std::pair<int, const char*>, 7> messages = {{
+        {100, "[userService]: 未知错误"},
+        {200, "[fileService]: 未知错误"},
+        {300, "[dbService]: 未知错误"},
+        {400, "[excelService]: 未知错误"},
+        {500, "[notifyService]: 未知错误"},
+        {600, "[aiService]: 未知错误"},
+        {700, "[gatewayService]: 未知错误"},
+    }};
+    for (const auto& message : messages) {
+        SCOPED_TRACE(message.first);
+        const Chat2DataException exception(static_cast<ErrorCode>(message.first));
+        EXPECT_STREQ(exception.what(), message.second);
+    }
+}
+
+TEST(Chat2DataExceptionTest, FormatsUnknownServiceAndUnknownDescription) {
+    const Chat2DataException exception(static_cast<ErrorCode>(std::numeric_limits<int>::min()));
+    EXPECT_STREQ(exception.what(), "[未知服务]: 未知错误");
+}
+
+TEST(Chat2DataExceptionTest, CanBeCaughtAsStandardException) {
+    try {
+        throw Chat2DataException(static_cast<ErrorCode>(700));
+    } catch (const std::exception& exception) {
+        EXPECT_STREQ(exception.what(), "[gatewayService]: 未知错误");
+        return;
+    }
+    FAIL() << "Chat2DataException was not caught as std::exception";
+}
+
+TEST(Chat2DataExceptionTest, CopyRetainsMessageAfterOriginalIsDestroyed) {
+    std::unique_ptr<Chat2DataException> copy;
+    {
+        const Chat2DataException original(static_cast<ErrorCode>(400));
+        copy = std::make_unique<Chat2DataException>(original);
+        EXPECT_STREQ(copy->what(), original.what());
+    }
+    EXPECT_STREQ(copy->what(), "[excelService]: 未知错误");
+    EXPECT_EQ(copy->getErrorCode(), static_cast<ErrorCode>(400));
+}
+
+TEST(Chat2DataExceptionTest, RepeatedWhatCallsKeepMessagePointerValid) {
+    const Chat2DataException exception(static_cast<ErrorCode>(100));
+    const std::exception& base = exception;
+    const char* message = base.what();
+    for (int iteration = 0; iteration < 10; ++iteration) {
+        EXPECT_EQ(base.what(), message);
+        EXPECT_STREQ(message, "[userService]: 未知错误");
+    }
+}
+
+}  // namespace
+}  // namespace chat2Data
