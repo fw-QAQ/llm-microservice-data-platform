@@ -12,6 +12,8 @@ target_include_directories(chat2_data_common PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/common>
 )
 
+add_subdirectory(svc_gatewayService)
+
 include(CTest)
 if(BUILD_TESTING)
     find_package(Threads REQUIRED)

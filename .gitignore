@@ -25,3 +25,11 @@ compile_commands.json
 # 公共工具测试可执行文件直接生成在对应测试目录。
 /chat2Data/test/other/errorHandler/errorHandlerTest
 /chat2Data/test/other/uuid/uuidTest
+
+# 保留上游 ODB 示例中的生成源码，其他构建产物仍忽略。
+!/example/database/odb/build/
+/example/database/odb/build/*
+!/example/database/odb/build/student-odb.cxx
+!/example/database/odb/build/student-odb.hxx
+!/example/database/odb/build/student-odb.ixx
+!/example/database/odb/build/student.sql
