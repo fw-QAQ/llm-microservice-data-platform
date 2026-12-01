@@ -33,3 +33,9 @@ compile_commands.json
 !/example/database/odb/build/student-odb.hxx
 !/example/database/odb/build/student-odb.ixx
 !/example/database/odb/build/student.sql
+
+# SvcWatcher 停止接口测试可执行文件。
+/cpp-microservice-scaffold/test/etcd/svcWatcherTest
+
+# 网关生命周期测试可执行文件。
+/chat2Data/test/svc_gatewayService/gatewayServerTest

@@ -1,7 +1,13 @@
+#include <array>
+#include <cerrno>
 #include <chrono>
+#include <climits>
+#include <cstring>
 #include <stdexcept>
 #include <string>
 #include <utility>
+
+#include <unistd.h>
 
 #include <bite_scaffold/json_util.h>
 #include <bite_scaffold/log.h>
@@ -25,9 +31,12 @@ void rejectUnimplemented(const httplib::Request& request, httplib::Response& res
 
 }  // namespace
 
-// shared_ptr 按值传入后，std::move 将这个局部副本移入成员，避免再增加一次引用计数。
-GatewayServiceImpl::GatewayServiceImpl(std::shared_ptr<biterpc::SvcChannels> serviceChannels)
-    : _serviceChannels(std::move(serviceChannels)) {
+// 两个 shared_ptr 按值接收后移入成员，接口对象与构建器共享组件的所有权，避免额外增加引用计数。
+GatewayServiceImpl::GatewayServiceImpl(std::shared_ptr<biterpc::SvcChannels> serviceChannels,
+                                       std::shared_ptr<bitesvc::SvcWatcher> serviceWatcher)
+    : _serviceChannels(std::move(serviceChannels)),
+      _serviceWatcher(std::move(serviceWatcher)),
+      _exePath("/www") {
     if (!bitelog::g_logger) {
         throw std::logic_error("构造网关接口对象前需要初始化 bitelog");
     }
@@ -35,7 +44,44 @@ GatewayServiceImpl::GatewayServiceImpl(std::shared_ptr<biterpc::SvcChannels> ser
         ERR("网关接口初始化失败: {}", "服务信道管理器为空");
         throw std::invalid_argument("服务信道管理器不能为空");
     }
-    INF("{}", "网关接口对象初始化完成");
+    if (!_serviceWatcher) {
+        ERR("网关接口初始化失败: {}", "服务发现对象为空");
+        throw std::invalid_argument("服务发现对象不能为空");
+    }
+
+    // /proc/self/exe 是 Linux 提供的符号链接，指向当前进程的可执行文件，不受启动工作目录影响。
+    // PATH_MAX 是系统头文件定义的路径缓冲区上限；std::array 管理定长缓冲区，避免裸数组。
+    std::array<char, PATH_MAX> executablePathBuffer{};
+    // readlink 返回实际写入的字节数，失败返回 -1，且不会自动补 '\0'；后续必须按返回长度构造字符串。
+    // 返回值等于缓冲区容量时，可能发生截断，不能把这段不完整的路径用于定位静态资源。
+    const auto count = ::readlink("/proc/self/exe", executablePathBuffer.data(), executablePathBuffer.size());
+    if (count < 0) {
+        const auto errorNumber = errno;
+        WRN("获取可执行文件路径失败: {}，使用默认静态资源目录: {}", std::strerror(errorNumber), _exePath);
+    } else if (static_cast<std::size_t>(count) == executablePathBuffer.size()) {
+        WRN("可执行文件路径超出缓冲区容量，使用默认静态资源目录: {}", _exePath);
+    } else {
+        // 按 count 个有效字节构造字符串；日志也使用这个字符串，不把原始缓冲区当作 C 字符串读取。
+        const std::string executablePath(executablePathBuffer.data(), static_cast<std::size_t>(count));
+        const auto lastSlash = executablePath.find_last_of('/');
+        if (lastSlash == std::string::npos) {
+            WRN("可执行文件路径缺少目录部分: {}，使用默认静态资源目录: {}", executablePath, _exePath);
+        } else {
+            _exePath = executablePath.substr(0, lastSlash) + "/www";
+            INF("可执行文件路径: {}", executablePath);
+        }
+    }
+    INF("网关接口对象初始化完成，静态资源目录: {}", _exePath);
+}
+
+void GatewayServiceImpl::setServiceDiscovery(std::shared_ptr<biterpc::SvcChannels> serviceChannels,
+    std::shared_ptr<bitesvc::SvcWatcher> serviceWatcher) {
+    if (!serviceChannels || !serviceWatcher) {
+        throw std::invalid_argument("网关服务发现组件不能为空");
+    }
+    _serviceChannels = std::move(serviceChannels);
+    _serviceWatcher = std::move(serviceWatcher);
+    INF("{}", "网关接口已切换到新一轮服务发现组件");
 }
 
 void GatewayServiceImpl::bindRoutes(httplib::Server& server) {
@@ -44,59 +90,117 @@ void GatewayServiceImpl::bindRoutes(httplib::Server& server) {
         throw std::logic_error("必须在 HTTP 服务器启动前绑定路由");
     }
 
-    // shared_from_this() 从当前对象已有的共享所有权中取得一个 shared_ptr，共用同一个控制块。
-    // 类继承 enable_shared_from_this，且对象须先由 shared_ptr 管理；栈上对象调用会抛出 bad_weak_ptr。
-    std::shared_ptr<GatewayServiceImpl> self;
-    try {
-        self = shared_from_this();
-    } catch (const std::bad_weak_ptr&) {
-        ERR("网关路由绑定失败: {}", "接口对象必须由 shared_ptr 管理");
-        throw;
+    // set_mount_point 将 URL 根路径映射到静态目录；目录不存在时返回 false，不会阻止后续 API 注册。
+    if (server.set_mount_point("/", _exePath)) {
+        INF("网关静态资源目录挂载完成: {}", _exePath);
+    } else {
+        WRN("网关静态资源目录不存在或无法挂载: {}，继续注册 HTTP 接口", _exePath);
     }
-    // InterfaceHandler 是指向本类 const 成员函数的类型：函数返回 void，接收 HTTP 请求和响应引用。
-    // 成员函数指针只指定调用哪个方法，还需要与一个有效的 GatewayServiceImpl 对象配合使用。
-    using InterfaceHandler = void (GatewayServiceImpl::*)(const httplib::Request&, httplib::Response&) const;
-    // makeHandler 为每个接口生成 httplib 所需的回调；内层 lambda 按值保存共享对象和成员函数指针。
-    // 服务器保存回调后也会持有 self，外部释放接口对象的引用不会使正在处理的请求访问悬空对象。
-    const auto makeHandler = [self](InterfaceHandler handler) {
-        return [self, handler](const httplib::Request& request, httplib::Response& response) {
-            // *self 取得实际对象，.* 选择 handler 指向的成员函数，再传入本次请求和响应执行。
-            ((*self).*handler)(request, response);
-        };
-    };
 
-    // 查询参数由 httplib 单独解析，不能把 ? 后的内容拼进路由匹配表达式。
-    server.Get("/health", makeHandler(&GatewayServiceImpl::health));
-    server.Post("/api/user/valid/nickname", makeHandler(&GatewayServiceImpl::validNickname));
-    server.Post("/api/user/valid/email", makeHandler(&GatewayServiceImpl::validEmail));
-    server.Post("/api/user/register", makeHandler(&GatewayServiceImpl::registerUser));
-    server.Post("/api/user/passwd/login", makeHandler(&GatewayServiceImpl::passwordLogin));
-    server.Post("/api/user/code", makeHandler(&GatewayServiceImpl::getVerifyCode));
-    server.Post("/api/user/vcode/login", makeHandler(&GatewayServiceImpl::verifyCodeLogin));
-    server.Post("/api/user/session/login", makeHandler(&GatewayServiceImpl::sessionLogin));
-    server.Post("/api/user/logout", makeHandler(&GatewayServiceImpl::logout));
-    server.Post("/api/user/info", makeHandler(&GatewayServiceImpl::getUserInfo));
-    server.Post("/api/file/upload/info", makeHandler(&GatewayServiceImpl::uploadFileInfo));
-    server.Get("/api/file/info", makeHandler(&GatewayServiceImpl::getFileInfo));
-    server.Post("/api/file/upload", makeHandler(&GatewayServiceImpl::uploadFile));
-    server.Get("/api/file/download", makeHandler(&GatewayServiceImpl::downloadFile));
-    // 命名路径参数与 API.md 的 {fileId} 等价，可由 request.path_params 读取。
-    server.Delete("/api/file/:fileId", makeHandler(&GatewayServiceImpl::deleteFile));
-    server.Post("/api/file/preview", makeHandler(&GatewayServiceImpl::previewExcel));
-    server.Post("/api/file/list", makeHandler(&GatewayServiceImpl::getFileList));
-    server.Post("/api/file/chat/map", makeHandler(&GatewayServiceImpl::mapFileToChat));
-    server.Post("/api/file/sqlite/upload", makeHandler(&GatewayServiceImpl::uploadSqlite));
-    server.Post("/api/db/connect", makeHandler(&GatewayServiceImpl::connectDatabase));
-    server.Post("/api/db/disconnect", makeHandler(&GatewayServiceImpl::disconnectDatabase));
-    server.Get("/api/db/tables", makeHandler(&GatewayServiceImpl::getDatabaseTables));
-    server.Post("/api/db/table/data", makeHandler(&GatewayServiceImpl::getTableData));
-    server.Post("/api/db/connection/status", makeHandler(&GatewayServiceImpl::getConnectionStatus));
-    server.Post("/api/ai/models", makeHandler(&GatewayServiceImpl::getModelList));
-    server.Post("/api/ai/session/create", makeHandler(&GatewayServiceImpl::createChatSession));
-    server.Post("/api/ai/chatSessionLists", makeHandler(&GatewayServiceImpl::getChatSessionList));
-    server.Post("/api/ai/history", makeHandler(&GatewayServiceImpl::getHistory));
-    server.Post("/api/ai/delete", makeHandler(&GatewayServiceImpl::deleteChatSession));
-    server.Post("/api/ai/sendStreamMessage", makeHandler(&GatewayServiceImpl::sendStreamMessage));
+    // 每条路由直接调用对应处理方法，便于对照 API.md 查看 HTTP 方法、路径和处理逻辑。
+    // Lambda 捕获 this，接口对象由 GatewayServer 独占持有，停服并回收请求线程后才销毁。
+    // 查询参数由 httplib 单独解析，绑定路径不包含 ? 后面的内容。
+
+    // 健康检查接口（1 个）。
+    server.Get("/health", [this](const httplib::Request& request, httplib::Response& response) {
+        health(request, response);
+    });
+
+    // 用户服务接口（9 个）。
+    server.Post("/api/user/valid/nickname", [this](const httplib::Request& request, httplib::Response& response) {
+        validNickname(request, response);
+    });
+    server.Post("/api/user/valid/email", [this](const httplib::Request& request, httplib::Response& response) {
+        validEmail(request, response);
+    });
+    server.Post("/api/user/register", [this](const httplib::Request& request, httplib::Response& response) {
+        registerUser(request, response);
+    });
+    server.Post("/api/user/passwd/login", [this](const httplib::Request& request, httplib::Response& response) {
+        passwordLogin(request, response);
+    });
+    server.Post("/api/user/code", [this](const httplib::Request& request, httplib::Response& response) {
+        getVerifyCode(request, response);
+    });
+    server.Post("/api/user/vcode/login", [this](const httplib::Request& request, httplib::Response& response) {
+        verifyCodeLogin(request, response);
+    });
+    server.Post("/api/user/session/login", [this](const httplib::Request& request, httplib::Response& response) {
+        sessionLogin(request, response);
+    });
+    server.Post("/api/user/logout", [this](const httplib::Request& request, httplib::Response& response) {
+        logout(request, response);
+    });
+    server.Post("/api/user/info", [this](const httplib::Request& request, httplib::Response& response) {
+        getUserInfo(request, response);
+    });
+
+    // 文件服务接口（9 个）。
+    server.Post("/api/file/upload/info", [this](const httplib::Request& request, httplib::Response& response) {
+        uploadFileInfo(request, response);
+    });
+    server.Get("/api/file/info", [this](const httplib::Request& request, httplib::Response& response) {
+        getFileInfo(request, response);
+    });
+    server.Post("/api/file/upload", [this](const httplib::Request& request, httplib::Response& response) {
+        uploadFile(request, response);
+    });
+    server.Get("/api/file/download", [this](const httplib::Request& request, httplib::Response& response) {
+        downloadFile(request, response);
+    });
+    // :fileId 对应 API.md 的 {fileId}，处理方法通过 request.path_params 读取。
+    server.Delete("/api/file/:fileId", [this](const httplib::Request& request, httplib::Response& response) {
+        deleteFile(request, response);
+    });
+    server.Post("/api/file/preview", [this](const httplib::Request& request, httplib::Response& response) {
+        previewExcel(request, response);
+    });
+    server.Post("/api/file/list", [this](const httplib::Request& request, httplib::Response& response) {
+        getFileList(request, response);
+    });
+    server.Post("/api/file/chat/map", [this](const httplib::Request& request, httplib::Response& response) {
+        mapFileToChat(request, response);
+    });
+    server.Post("/api/file/sqlite/upload", [this](const httplib::Request& request, httplib::Response& response) {
+        uploadSqlite(request, response);
+    });
+
+    // 存储服务接口（5 个）。
+    server.Post("/api/db/connect", [this](const httplib::Request& request, httplib::Response& response) {
+        connectDatabase(request, response);
+    });
+    server.Post("/api/db/disconnect", [this](const httplib::Request& request, httplib::Response& response) {
+        disconnectDatabase(request, response);
+    });
+    server.Get("/api/db/tables", [this](const httplib::Request& request, httplib::Response& response) {
+        getDatabaseTables(request, response);
+    });
+    server.Post("/api/db/table/data", [this](const httplib::Request& request, httplib::Response& response) {
+        getTableData(request, response);
+    });
+    server.Post("/api/db/connection/status", [this](const httplib::Request& request, httplib::Response& response) {
+        getConnectionStatus(request, response);
+    });
+
+    // AI 服务接口（6 个）。
+    server.Post("/api/ai/models", [this](const httplib::Request& request, httplib::Response& response) {
+        getModelList(request, response);
+    });
+    server.Post("/api/ai/session/create", [this](const httplib::Request& request, httplib::Response& response) {
+        createChatSession(request, response);
+    });
+    server.Post("/api/ai/chatSessionLists", [this](const httplib::Request& request, httplib::Response& response) {
+        getChatSessionList(request, response);
+    });
+    server.Post("/api/ai/history", [this](const httplib::Request& request, httplib::Response& response) {
+        getHistory(request, response);
+    });
+    server.Post("/api/ai/delete", [this](const httplib::Request& request, httplib::Response& response) {
+        deleteChatSession(request, response);
+    });
+    server.Post("/api/ai/sendStreamMessage", [this](const httplib::Request& request, httplib::Response& response) {
+        sendStreamMessage(request, response);
+    });
     INF("{}", "网关 30 条 HTTP 路由绑定完成");
 }
 

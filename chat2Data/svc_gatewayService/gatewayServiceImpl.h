@@ -1,9 +1,14 @@
 #pragma once
 
 #include <memory>
+#include <string>
 
 namespace biterpc {
 class SvcChannels;
+}
+
+namespace bitesvc {
+class SvcWatcher;
 }
 
 namespace httplib {
@@ -14,32 +19,55 @@ struct Response;
 
 namespace GatewayService {
 
+class GatewayServer;
+
 /**
  * @brief 定义网关 HTTP 接口，并在服务器监听前集中完成路由绑定。
  * @details 当前实现健康检查；其余业务方法仅提供协议入口，统一返回 HTTP 501 文本响应。
  *          业务方法注释记录 API.md 约定，后续接入业务时再实现对应请求与响应处理。
  *          HTTP 状态码与业务 errorCode 独立，当前占位响应不生成或推导业务错误码。
  */
-class GatewayServiceImpl : public std::enable_shared_from_this<GatewayServiceImpl> {
+class GatewayServiceImpl {
 public:
     /**
-     * @brief 保存与服务发现回调共享的信道管理器，供后续接口选择后端 RPC Channel。
-     * @param serviceChannels 非空信道管理器，由后续构建器登记服务并维护节点变化。
+     * @brief 保存信道管理器和服务发现对象，并确定网关静态资源的绝对目录。
+     * @param serviceChannels 非空信道管理器，供后续接口获取后端 RPC Channel。
+     * @param serviceWatcher 非空服务发现对象，供构建器启动监控并维护信道管理器中的节点。
      * @throws std::logic_error 调用前尚未初始化 bitelog 日志系统。
-     * @throws std::invalid_argument 信道管理器为空。
+     * @throws std::invalid_argument 信道管理器或服务发现对象为空。
+     * @details 静态目录使用可执行文件所在目录下的 www，无法解析完整路径时回退到 /www。
+     *          此处只持有服务发现对象，不连接 Etcd，也不启动监控线程。
      */
-    explicit GatewayServiceImpl(std::shared_ptr<biterpc::SvcChannels> serviceChannels);
+    GatewayServiceImpl(std::shared_ptr<biterpc::SvcChannels> serviceChannels,
+                       std::shared_ptr<bitesvc::SvcWatcher> serviceWatcher);
+
+    // 路由回调保存 this 指针，禁止复制或移动接口对象，避免回调指向旧地址。
+    GatewayServiceImpl(const GatewayServiceImpl&) = delete;
+    GatewayServiceImpl& operator=(const GatewayServiceImpl&) = delete;
 
     /**
      * @brief 将 API.md 中的 30 条路由绑定到尚未开始监听的 HTTP 服务器。
      * @param server 待配置的服务器；调用方须在启动前串行调用一次。
      * @throws std::logic_error 服务器已经运行，不能再修改路由集合。
-     * @throws std::bad_weak_ptr 接口对象未通过 std::shared_ptr 管理。
-     * @details 路由回调持有当前对象的共享引用，保证请求期间接口对象和信道管理器仍然有效。
+     * @details 挂载静态资源目录后注册 API；静态目录缺失时记录警告，仍注册全部 API。
+     *          路由通过 this 调用当前对象；调用方须保证监听和请求处理结束后才销毁接口对象。
+     *          GatewayServer 使用 unique_ptr 持有本对象，并在释放前停止、回收全部 HTTP 线程。
      */
     void bindRoutes(httplib::Server& server);
 
 private:
+    friend class GatewayServer;
+
+    /**
+     * @brief 停服后替换本轮服务发现组件，保持已绑定路由引用的接口对象地址不变。
+     * @param serviceChannels 新一轮的非空信道管理器。
+     * @param serviceWatcher 新一轮的非空监控对象。
+     * @details 仅由 GatewayServer 在旧请求全部结束且 HTTP 尚未重启时调用。
+     * @throws std::invalid_argument 组件为空。
+     */
+    void setServiceDiscovery(std::shared_ptr<biterpc::SvcChannels> serviceChannels,
+                             std::shared_ptr<bitesvc::SvcWatcher> serviceWatcher);
+
     /**
      * @brief 健康检查：GET /health。
      * @param request 无业务请求参数。
@@ -280,7 +308,9 @@ private:
      */
     void sendStreamMessage(const httplib::Request& request, httplib::Response& response) const;
 
-    std::shared_ptr<biterpc::SvcChannels> _serviceChannels;  // 与服务发现共享节点集合，后续通过 getNode() 获取信道。
+    std::shared_ptr<biterpc::SvcChannels> _serviceChannels;  // 保存后端服务节点，供接口通过 getNode() 获取 RPC 信道。
+    std::shared_ptr<bitesvc::SvcWatcher> _serviceWatcher;  // 持有服务发现对象，使其生命周期覆盖接口回调的使用期间。
+    std::string _exePath;  // 静态资源绝对目录：可执行文件同级的 www；路径解析失败时使用 /www。
 };
 
 }  // namespace GatewayService
