@@ -9,6 +9,14 @@ enum class ErrorCode : int {
     SUCCESS = 0,
 
     // 用户子服务：100~199，命名格式 USER_xxx_xxx。
+    USER_INVALID_ARGUMENT = 100,  // 用户数据访问参数无效。
+    USER_MYSQL_ERROR = 101,  // MySQL操作失败。
+    USER_DUPLICATE_DATA = 102,  // 用户或会话唯一字段冲突。
+    USER_REDIS_ERROR = 103,  // Redis操作失败。
+    USER_CACHE_FORMAT_ERROR = 104,  // 缓存数据格式无效。
+    USER_JSON_ERROR = 105,  // JSON序列化失败。
+    USER_CACHE_INVALIDATION_ERROR = 106,  // 数据库已提交但缓存失效失败。
+    USER_VERIFY_CODE_EXISTS = 107,  // 验证码记录已存在。
     // 文件子服务：200~299，命名格式 FILE_xxx_xxx。
     // 数据库子服务：300~399，命名格式 DB_xxx_xxx。
     // Excel 解析子服务：400~499，命名格式 EXCEL_xxx_xxx。

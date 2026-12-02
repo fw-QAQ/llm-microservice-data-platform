@@ -7,6 +7,8 @@
 // 提供 ODB 基础声明及 odb::access，供映射类使用。
 #include <odb/core.hxx>
 
+#include "../common/userStatus.h"
+
 namespace chat2Data {
 
 // 将 UserEntity 映射到 tbl_user；ODB 加载对象时使用 std::shared_ptr 管理其生命周期。
@@ -55,11 +57,11 @@ public:
     /** @brief 设置已处理的密码。 @param encryptedPassword 业务层处理后的密码，禁止明文。 */
     void setPassword(const std::string& encryptedPassword);
 
-    /** @brief 获取账号登录状态。 @return false 为未登录，true 为已登录。 */
-    bool getStatus() const noexcept;
+    /** @brief 获取账号在线状态。 @return ONLINE 或 OFFLINE。 */
+    UserStatus getStatus() const noexcept;
 
-    /** @brief 设置账号登录状态。 @param status 是否仍存在有效登录会话。 */
-    void setStatus(bool status) noexcept;
+    /** @brief 设置账号在线状态。 @param status ONLINE 或 OFFLINE。 */
+    void setStatus(UserStatus status) noexcept;
 
 private:
     // 允许 ODB 读写私有成员，完成对象的持久化和加载。
@@ -85,9 +87,9 @@ private:
     #pragma db column("password") type("TEXT") not_null
     std::string _password;  // 仅保存业务层处理后的密码结果，不负责加密或登录校验。
 
-    // 将 _status 映射为列 status：TINYINT、非空；false 保存为 0，true 保存为 1。
+    // 将 _status 映射为列 status：TINYINT、非空；保存 UserStatus 枚举对应的数值。
     #pragma db column("status") type("TINYINT") not_null
-    bool _status = false;  // 账号登录状态：0 为未登录，1 为已登录。
+    UserStatus _status = UserStatus::OFFLINE;  // 账号在线状态，默认离线。
 };
 
 }  // namespace chat2Data

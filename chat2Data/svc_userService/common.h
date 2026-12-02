@@ -1,0 +1,43 @@
+#pragma once
+
+#include <cstdint>
+#include <string>
+
+#include <bite_scaffold/odb.h>
+#include <bite_scaffold/redis.h>
+
+#include "../common/userStatus.h"
+
+namespace userService {
+
+// 用户信息与持久化实体共用同一个状态类型。
+using chat2Data::UserStatus;
+
+// MySQL 连接配置，直接复用脚手架工厂的参数类型。
+using MysqlConfig = biteodb::mysql_settings;
+
+// Redis 连接配置，直接复用脚手架工厂的参数类型。
+using RedisConfig = biteredis::redis_settings;
+
+struct UserInfo {
+    std::string _userId;  // 业务用户 ID，不包含数据库内部自增主键。
+    std::string _nickname;  // 用户昵称。
+    std::string _email;  // 用户邮箱。
+    std::string _password;  // 业务层处理后的密码结果。
+    UserStatus _status = UserStatus::OFFLINE;  // 账号在线状态，默认离线。
+};
+
+struct SessionInfo {
+    std::string _sessionId;  // 一次设备登录对应的会话 ID。
+    std::string _userId;  // 会话所属用户 ID，允许多个会话属于同一用户。
+};
+
+struct VerifyCodeInfo {
+    std::string _codeId;  // 验证码记录的唯一 ID。
+    std::string _code;  // 邮件验证码内容。
+    std::string _email;  // 验证码绑定的邮箱。
+    std::int64_t _createdAt = 0;  // 创建时间，单位为 Unix 秒。
+    bool _used = false;  // 是否已经使用，使用后保留记录直到 Redis TTL 到期。
+};
+
+}  // namespace userService

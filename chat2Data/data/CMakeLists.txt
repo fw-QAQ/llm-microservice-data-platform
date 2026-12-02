@@ -72,8 +72,10 @@ foreach(entity ${ENTITY_NAMES})
             "${ODB_CODE_DIRECTORY}/${entity}.sql"
             "${ODB_SQL_DIRECTORY}/${entity}.sql"
 
-        # 头文件发生变化时，重新生成该实体的 ODB 代码与 SQL。
-        DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/${entity}.h"
+        # 实体头文件或公共状态枚举发生变化时，重新生成 ODB 代码与 SQL。
+        DEPENDS
+            "${CMAKE_CURRENT_SOURCE_DIR}/${entity}.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../common/userStatus.h"
 
         # COMMENT 是构建时显示的提示；VERBATIM 保证带空格的路径作为完整参数传递。
         COMMENT "Generating MySQL ODB mapping and SQL for ${entity}"
@@ -132,3 +134,18 @@ target_compile_options(chat2_data_entities PUBLIC
     -Wno-unknown-pragmas
     "SHELL:-include mysql/plugin_auth_common.h"
 )
+
+# 从模块根目录构建时，增加数据访问库；单独配置 data 仍可生成和编译实体库。
+if(TARGET chat2Data::common)
+    find_package(bite_scaffold CONFIG REQUIRED)
+    add_library(chat2_data_access STATIC userData.cc sessionData.cc verifyCodeData.cc)
+    add_library(chat2Data::data ALIAS chat2_data_access)
+    target_compile_features(chat2_data_access PUBLIC cxx_std_17)
+    set_target_properties(chat2_data_access PROPERTIES CXX_EXTENSIONS OFF)
+    target_include_directories(chat2_data_access PUBLIC
+        "${CMAKE_CURRENT_SOURCE_DIR}/../svc_userService"
+    )
+    target_link_libraries(chat2_data_access PUBLIC
+        chat2Data::entities chat2Data::common bite_scaffold::bite_scaffold
+    )
+endif()

@@ -19,8 +19,8 @@ TEST(ErrorHandlerTest, SuccessHasZeroCodeAndExpectedDescription) {
 }
 
 TEST(ErrorHandlerTest, UndefinedCodesHaveUnknownDescription) {
-    // 所有服务错误码当前均未定义，不能因落入服务区间而获得成功描述。
-    for (int value = 100; value <= 799; ++value) {
+    // 排除已定义的用户数据访问错误码，不能因落入服务区间而获得成功描述。
+    for (int value = 108; value <= 799; ++value) {
         SCOPED_TRACE(value);
         EXPECT_EQ(error2String(static_cast<ErrorCode>(value)), "未知错误");
     }
@@ -31,6 +31,23 @@ TEST(ErrorHandlerTest, UndefinedCodesHaveUnknownDescription) {
     for (const auto value : unknownCodes) {
         SCOPED_TRACE(value);
         EXPECT_EQ(error2String(static_cast<ErrorCode>(value)), "未知错误");
+    }
+}
+
+
+// 验证新增数据访问错误码拥有用户服务归属、明确描述及可读异常消息。
+TEST(ErrorHandlerTest, UserDataErrorsHaveDescriptions) {
+    const std::array<ErrorCode, 8> codes{{
+        ErrorCode::USER_INVALID_ARGUMENT, ErrorCode::USER_MYSQL_ERROR,
+        ErrorCode::USER_DUPLICATE_DATA, ErrorCode::USER_REDIS_ERROR,
+        ErrorCode::USER_CACHE_FORMAT_ERROR, ErrorCode::USER_JSON_ERROR,
+        ErrorCode::USER_CACHE_INVALIDATION_ERROR, ErrorCode::USER_VERIFY_CODE_EXISTS,
+    }};
+    for (const auto code : codes) {
+        EXPECT_EQ(getServiceName(code), "userService");
+        EXPECT_NE(error2String(code), "未知错误");
+        const Chat2DataException error(code);
+        EXPECT_EQ(std::string(error.what()), "[userService]: " + error2String(code));
     }
 }
 
@@ -100,7 +117,7 @@ TEST(Chat2DataExceptionTest, CanReadErrorCodeWhenCaught) {
 
 TEST(Chat2DataExceptionTest, FormatsMessagesForEveryService) {
     const std::array<std::pair<int, const char*>, 7> messages = {{
-        {100, "[userService]: 未知错误"},
+        {199, "[userService]: 未知错误"},
         {200, "[fileService]: 未知错误"},
         {300, "[dbService]: 未知错误"},
         {400, "[excelService]: 未知错误"},
@@ -142,7 +159,7 @@ TEST(Chat2DataExceptionTest, CopyRetainsMessageAfterOriginalIsDestroyed) {
 }
 
 TEST(Chat2DataExceptionTest, RepeatedWhatCallsKeepMessagePointerValid) {
-    const Chat2DataException exception(static_cast<ErrorCode>(100));
+    const Chat2DataException exception(static_cast<ErrorCode>(199));
     const std::exception& base = exception;
     const char* message = base.what();
     for (int iteration = 0; iteration < 10; ++iteration) {

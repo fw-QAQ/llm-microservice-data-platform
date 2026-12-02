@@ -10,6 +10,14 @@ std::string error2String(ErrorCode errorCode) {
         {ErrorCode::SUCCESS, "操作成功"},
 
         // 用户子服务错误描述：100~199。
+        {ErrorCode::USER_INVALID_ARGUMENT, "用户数据访问参数无效"},
+        {ErrorCode::USER_MYSQL_ERROR, "MySQL操作失败"},
+        {ErrorCode::USER_DUPLICATE_DATA, "用户或会话唯一字段冲突"},
+        {ErrorCode::USER_REDIS_ERROR, "Redis操作失败"},
+        {ErrorCode::USER_CACHE_FORMAT_ERROR, "缓存数据格式无效"},
+        {ErrorCode::USER_JSON_ERROR, "JSON序列化失败"},
+        {ErrorCode::USER_CACHE_INVALIDATION_ERROR, "数据库已提交但缓存失效失败"},
+        {ErrorCode::USER_VERIFY_CODE_EXISTS, "验证码记录已存在"},
         // 文件子服务错误描述：200~299。
         // 数据库子服务错误描述：300~399。
         // Excel 解析子服务错误描述：400~499。

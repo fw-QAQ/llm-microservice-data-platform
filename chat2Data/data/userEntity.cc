@@ -45,11 +45,11 @@ void UserEntity::setPassword(const std::string& encryptedPassword) {
     _password = encryptedPassword;
 }
 
-bool UserEntity::getStatus() const noexcept {
+UserStatus UserEntity::getStatus() const noexcept {
     return _status;
 }
 
-void UserEntity::setStatus(bool status) noexcept {
+void UserEntity::setStatus(UserStatus status) noexcept {
     _status = status;
 }
 

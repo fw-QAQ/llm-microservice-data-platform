@@ -64,4 +64,5 @@ if(BUILD_TESTING)
         TIMEOUT 60
         WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/test/svc_gatewayService"
     )
+    add_subdirectory(test/svc_userService)
 endif()
