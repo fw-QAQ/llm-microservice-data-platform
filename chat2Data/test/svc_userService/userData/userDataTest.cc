@@ -48,6 +48,56 @@ TEST_F(UserDataTest, MysqlInterfacesWorkWithoutRedis) {
     }
 }
 
+// 验证同一业务 ID 保存为更新，保留数据库主键，并替换全部可更新业务字段。
+TEST_F(UserDataTest, SavesExistingUserWithoutChangingDatabaseId) {
+    UserData data(_mysqlSettings, badRedisSettings());
+    const auto original = makeUser();
+    data.saveUser(original);
+    const auto saved = loadUser(original._userId);
+    ASSERT_NE(saved, nullptr);
+    const auto databaseId = saved->getId();
+    auto updated = makeUser();
+    updated._userId = original._userId;
+    updated._password = "updated-encrypted-password";
+    updated._status = UserStatus::ONLINE;
+    EXPECT_NO_THROW(data.saveUser(updated));
+    EXPECT_NO_THROW(data.saveUser(updated));
+    const auto stored = loadUser(original._userId);
+    ASSERT_NE(stored, nullptr);
+    EXPECT_EQ(stored->getId(), databaseId);
+    EXPECT_EQ(stored->getNickname(), updated._nickname);
+    EXPECT_EQ(stored->getEmail(), updated._email);
+    EXPECT_EQ(stored->getPassword(), updated._password);
+    EXPECT_EQ(stored->getStatus(), UserStatus::ONLINE);
+    EXPECT_FALSE(data.getUserByNickname(original._nickname));
+    EXPECT_FALSE(data.getUserByEmail(original._email));
+    const auto byNickname = data.getUserByNickname(updated._nickname);
+    const auto byEmail = data.getUserByEmail(updated._email);
+    ASSERT_TRUE(byNickname);
+    ASSERT_TRUE(byEmail);
+    EXPECT_EQ(byNickname->_userId, original._userId);
+    EXPECT_EQ(byEmail->_userId, original._userId);
+}
+
+// 验证会话状态同步只更新状态，不会用调用方的旧资料覆盖数据库中更新后的用户字段。
+TEST_F(UserDataTest, StatusSynchronizationPreservesCurrentProfile) {
+    UserData data(_mysqlSettings, badRedisSettings());
+    const auto original = makeUser();
+    data.saveUser(original);
+    auto updated = makeUser();
+    updated._userId = original._userId;
+    updated._password = "newer-encrypted-password";
+    updated._status = UserStatus::ONLINE;
+    data.saveUser(updated);
+    data.saveUser(original, true);
+    const auto stored = data.getUserById(original._userId);
+    ASSERT_TRUE(stored);
+    EXPECT_EQ(stored->_nickname, updated._nickname);
+    EXPECT_EQ(stored->_email, updated._email);
+    EXPECT_EQ(stored->_password, updated._password);
+    EXPECT_EQ(stored->_status, UserStatus::OFFLINE);
+}
+
 // 验证用户默认离线，ONLINE 和 OFFLINE 均可在 MySQL 与三个缓存索引间正确往返。
 TEST_F(UserDataTest, OnlineAndOfflineStatusesRoundTrip) {
     UserData data(_mysqlSettings, _redisSettings);
@@ -92,7 +142,7 @@ TEST_F(UserDataTest, MysqlReadsIgnoreCacheContents) {
 // 验证保存 MySQL 记录不会自动删除三个缓存键。
 TEST_F(UserDataTest, SaveDoesNotInvalidateRedis) {
     UserData data(_mysqlSettings, _redisSettings);
-    const auto user = makeUser();
+    auto user = makeUser();
     auto cached = user;
     cached._password = "old-cached-password";
     data.updateUserCache(cached);
@@ -101,6 +151,9 @@ TEST_F(UserDataTest, SaveDoesNotInvalidateRedis) {
     for (const auto& key : _keys) {
         EXPECT_EQ(_redis->exists(key), 1);
     }
+    user._password = "updated-encrypted-password";
+    data.saveUser(user);
+    EXPECT_EQ(loadUser(user._userId)->getPassword(), user._password);
     EXPECT_EQ(data.getUserByIdFromCache(user._userId)->_password, cached._password);
 }
 
@@ -157,9 +210,6 @@ TEST_F(UserDataTest, UniqueConstraintsRollbackFailedWrites) {
     UserData data(_mysqlSettings, _redisSettings);
     const auto original = makeUser();
     data.saveUser(original);
-    auto byId = makeUser();
-    byId._userId = original._userId;
-    expectError([&] { data.saveUser(byId); }, chat2Data::ErrorCode::USER_DUPLICATE_DATA);
     auto byNickname = makeUser();
     byNickname._nickname = original._nickname;
     expectError([&] { data.saveUser(byNickname); }, chat2Data::ErrorCode::USER_DUPLICATE_DATA);
@@ -168,7 +218,17 @@ TEST_F(UserDataTest, UniqueConstraintsRollbackFailedWrites) {
     byEmail._email = original._email;
     expectError([&] { data.saveUser(byEmail); }, chat2Data::ErrorCode::USER_DUPLICATE_DATA);
     EXPECT_EQ(loadUser(byEmail._userId), nullptr);
+    const auto other = makeUser();
+    data.saveUser(other);
+    auto updated = original;
+    updated._nickname = other._nickname;
+    expectError([&] { data.saveUser(updated); }, chat2Data::ErrorCode::USER_DUPLICATE_DATA);
+    updated = original;
+    updated._email = other._email;
+    expectError([&] { data.saveUser(updated); }, chat2Data::ErrorCode::USER_DUPLICATE_DATA);
     EXPECT_EQ(loadUser(original._userId)->getNickname(), original._nickname);
+    EXPECT_EQ(loadUser(original._userId)->getEmail(), original._email);
+    EXPECT_EQ(loadUser(other._userId)->getNickname(), other._nickname);
 }
 
 // 验证缓存损坏直接报错，不隐式查询 MySQL 或修复缓存。

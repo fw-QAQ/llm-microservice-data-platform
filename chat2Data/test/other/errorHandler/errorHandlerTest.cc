@@ -20,7 +20,7 @@ TEST(ErrorHandlerTest, SuccessHasZeroCodeAndExpectedDescription) {
 
 TEST(ErrorHandlerTest, UndefinedCodesHaveUnknownDescription) {
     // 排除已定义的用户数据访问错误码，不能因落入服务区间而获得成功描述。
-    for (int value = 108; value <= 799; ++value) {
+    for (int value = 116; value <= 799; ++value) {
         SCOPED_TRACE(value);
         EXPECT_EQ(error2String(static_cast<ErrorCode>(value)), "未知错误");
     }
@@ -37,11 +37,14 @@ TEST(ErrorHandlerTest, UndefinedCodesHaveUnknownDescription) {
 
 // 验证新增数据访问错误码拥有用户服务归属、明确描述及可读异常消息。
 TEST(ErrorHandlerTest, UserDataErrorsHaveDescriptions) {
-    const std::array<ErrorCode, 8> codes{{
+    const std::array<ErrorCode, 16> codes{{
         ErrorCode::USER_INVALID_ARGUMENT, ErrorCode::USER_MYSQL_ERROR,
         ErrorCode::USER_DUPLICATE_DATA, ErrorCode::USER_REDIS_ERROR,
         ErrorCode::USER_CACHE_FORMAT_ERROR, ErrorCode::USER_JSON_ERROR,
         ErrorCode::USER_CACHE_INVALIDATION_ERROR, ErrorCode::USER_VERIFY_CODE_EXISTS,
+        ErrorCode::USER_NICKNAME_EXISTS, ErrorCode::USER_EMAIL_EXISTS, ErrorCode::USER_NOT_FOUND,
+        ErrorCode::USER_PASSWORD_MISMATCH, ErrorCode::USER_PASSWORD_HASH_ERROR,
+        ErrorCode::USER_SESSION_INVALID, ErrorCode::USER_ACCESS_DENIED, ErrorCode::USER_VERIFY_CODE_INVALID,
     }};
     for (const auto code : codes) {
         EXPECT_EQ(getServiceName(code), "userService");

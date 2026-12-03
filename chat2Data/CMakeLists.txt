@@ -14,6 +14,7 @@ target_include_directories(chat2_data_common PUBLIC
 
 add_subdirectory(data)
 add_subdirectory(svc_gatewayService)
+add_subdirectory(svc_userService)
 
 include(CTest)
 if(BUILD_TESTING)

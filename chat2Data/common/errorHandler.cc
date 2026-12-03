@@ -6,18 +6,27 @@
 namespace chat2Data {
 
 std::string error2String(ErrorCode errorCode) {
+    //1.复用进程内只读错误描述表，不在每次构造业务异常时重新创建映射
     static const std::unordered_map<ErrorCode, std::string> ERROR_DESCRIPTIONS = {
         {ErrorCode::SUCCESS, "操作成功"},
 
         // 用户子服务错误描述：100~199。
-        {ErrorCode::USER_INVALID_ARGUMENT, "用户数据访问参数无效"},
+        {ErrorCode::USER_INVALID_ARGUMENT, "用户服务参数无效"},
         {ErrorCode::USER_MYSQL_ERROR, "MySQL操作失败"},
         {ErrorCode::USER_DUPLICATE_DATA, "用户或会话唯一字段冲突"},
         {ErrorCode::USER_REDIS_ERROR, "Redis操作失败"},
         {ErrorCode::USER_CACHE_FORMAT_ERROR, "缓存数据格式无效"},
         {ErrorCode::USER_JSON_ERROR, "JSON序列化失败"},
-        {ErrorCode::USER_CACHE_INVALIDATION_ERROR, "数据库已提交但缓存失效失败"},
+        {ErrorCode::USER_CACHE_INVALIDATION_ERROR, "数据库已提交但是缓存删除失败"},
         {ErrorCode::USER_VERIFY_CODE_EXISTS, "验证码记录已存在"},
+        {ErrorCode::USER_NICKNAME_EXISTS, "用户昵称已存在"},
+        {ErrorCode::USER_EMAIL_EXISTS, "用户邮箱已存在"},
+        {ErrorCode::USER_NOT_FOUND, "用户不存在"},
+        {ErrorCode::USER_PASSWORD_MISMATCH, "用户名或密码错误"},
+        {ErrorCode::USER_PASSWORD_HASH_ERROR, "bcrypt密码处理失败或存储格式无效"},
+        {ErrorCode::USER_SESSION_INVALID, "登录会话不存在或已失效"},
+        {ErrorCode::USER_ACCESS_DENIED, "禁止访问其他用户的个人信息"},
+        {ErrorCode::USER_VERIFY_CODE_INVALID, "验证码无效、已过期、已使用或不匹配"},
         // 文件子服务错误描述：200~299。
         // 数据库子服务错误描述：300~399。
         // Excel 解析子服务错误描述：400~499。
@@ -26,6 +35,7 @@ std::string error2String(ErrorCode errorCode) {
         // 网关子服务错误描述：700~799。
     };
 
+    //2.未知数值保留为“未知错误”，不会因为处于某个服务区间就被误判为成功
     const auto description = ERROR_DESCRIPTIONS.find(errorCode);
     if (description == ERROR_DESCRIPTIONS.end()) {
         return "未知错误";
@@ -34,6 +44,7 @@ std::string error2String(ErrorCode errorCode) {
 }
 
 std::string getServiceName(ErrorCode errorCode) {
+    //1.先处理成功码，剩余数值再按约定的服务区间归属
     if (errorCode == ErrorCode::SUCCESS) {
         return "操作成功";
     }
@@ -55,6 +66,7 @@ std::string getServiceName(ErrorCode errorCode) {
         {700, 799, "gatewayService"},
     }};
 
+    //2.区间判断与具体描述表分离，新加服务内错误码时无需逐个修改服务归属
     const auto value = static_cast<int>(errorCode);
     for (const auto& range : SERVICE_ERROR_RANGES) {
         if (value >= range.firstCode && value <= range.lastCode) {
@@ -67,6 +79,7 @@ std::string getServiceName(ErrorCode errorCode) {
 Chat2DataException::Chat2DataException(ErrorCode errorCode)
     : _errorCode(errorCode),
       _message("[" + getServiceName(_errorCode) + "]: " + error2String(_errorCode)) {
+    // 完整消息在构造时一次生成，what() 中只返回已有字符串，满足 noexcept 约定。
 }
 
 ErrorCode Chat2DataException::getErrorCode() const noexcept {

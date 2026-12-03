@@ -23,8 +23,15 @@ struct UserInfo {
     std::string _userId;  // 业务用户 ID，不包含数据库内部自增主键。
     std::string _nickname;  // 用户昵称。
     std::string _email;  // 用户邮箱。
-    std::string _password;  // 业务层处理后的密码结果。
+    std::string _password;  // 业务层处理后的密码结果；注册使用 bcrypt，供内部持久化/缓存与校验。
     UserStatus _status = UserStatus::OFFLINE;  // 账号在线状态，默认离线。
+};
+
+// 对应协议返回的用户公开信息，不携带内部密码哈希和在线状态。
+struct PublicUserInfo {
+    std::string _userId;  // 当前会话所属用户的业务 ID。
+    std::string _nickname;  // 用户昵称。
+    std::string _email;  // 用户邮箱。
 };
 
 struct SessionInfo {
@@ -34,7 +41,7 @@ struct SessionInfo {
 
 struct VerifyCodeInfo {
     std::string _codeId;  // 验证码记录的唯一 ID。
-    std::string _code;  // 邮件验证码内容。
+    std::string _code;  // 六位数字验证码字符串，保留前导零，邮件发送和登录校验使用同一正文。
     std::string _email;  // 验证码绑定的邮箱。
     std::int64_t _createdAt = 0;  // 创建时间，单位为 Unix 秒。
     bool _used = false;  // 是否已经使用，使用后保留记录直到 Redis TTL 到期。

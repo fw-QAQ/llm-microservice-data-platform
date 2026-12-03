@@ -1,5 +1,6 @@
 #include "util.h"
 #include <random>
+#include <stdexcept>
 
 namespace biteutil {
 
@@ -46,6 +47,24 @@ std::string Random::code() {
   }
 
   return ret;
+}
+
+
+std::string Random::code(std::size_t length) {
+    if (length == 0) {
+        throw std::invalid_argument("numeric code length must be positive");
+    }
+    // 每次调用使用独立的引擎状态，随机设备提供多份种子，支持多个 RPC 工作线程并发生成。
+    std::random_device source;
+    std::seed_seq seed{source(), source(), source(), source()};
+    std::mt19937_64 engine(seed);
+    // 分布的上下界都包含在结果中；直接均匀抽取数字，避免随机数取模带来的分布偏差。
+    std::uniform_int_distribution<int> distribution(0, 9);
+    std::string result(length, '0');
+    for (auto& digit : result) {
+        digit = static_cast<char>('0' + distribution(engine));
+    }
+    return result;
 }
 
 } // namespace biteutil

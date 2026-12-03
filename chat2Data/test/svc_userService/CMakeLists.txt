@@ -6,3 +6,6 @@ target_include_directories(chat2_data_test_support PUBLIC "${CMAKE_CURRENT_SOURC
 add_subdirectory(userData)
 add_subdirectory(sessionData)
 add_subdirectory(codeData)
+
+add_subdirectory(sessionManager)
+add_subdirectory(userBusiness)

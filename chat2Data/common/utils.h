@@ -22,6 +22,16 @@ public:
      * @note 随机前缀用于区分计数回绕或不同进程产生的结果，不提供跨进程的严格唯一性保证。
      */
     static std::string uuid();
+
+    /**
+     * @brief 使用 bcrypt 专用 Base64 编码二进制数据。
+     * @param data 原始字节，允许包含 NUL 和高位字节，按字符串长度读取全部内容。
+     * @return 使用 ./ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 字母表的编码结果，
+     *         不添加 = 填充；空输入返回空字符串，16 字节盐返回 22 个字符。
+     * @throws std::exception 字符串构造失败时向上传播异常。
+     * @note 此编码供 bcrypt 使用，与标准 Base64 的字母表不同；方法无共享可变状态，可并发调用。
+     */
+    static std::string bcryptBase64Encode(const std::string& data);
 };
 
 }  // namespace chat2Data

@@ -9,14 +9,22 @@ enum class ErrorCode : int {
     SUCCESS = 0,
 
     // 用户子服务：100~199，命名格式 USER_xxx_xxx。
-    USER_INVALID_ARGUMENT = 100,  // 用户数据访问参数无效。
+    USER_INVALID_ARGUMENT = 100,  // 用户服务参数无效。
     USER_MYSQL_ERROR = 101,  // MySQL操作失败。
     USER_DUPLICATE_DATA = 102,  // 用户或会话唯一字段冲突。
     USER_REDIS_ERROR = 103,  // Redis操作失败。
     USER_CACHE_FORMAT_ERROR = 104,  // 缓存数据格式无效。
     USER_JSON_ERROR = 105,  // JSON序列化失败。
-    USER_CACHE_INVALIDATION_ERROR = 106,  // 数据库已提交但缓存失效失败。
+    USER_CACHE_INVALIDATION_ERROR = 106,  // 数据库已提交但是缓存删除失败。
     USER_VERIFY_CODE_EXISTS = 107,  // 验证码记录已存在。
+    USER_NICKNAME_EXISTS = 108,  // 用户昵称已存在。
+    USER_EMAIL_EXISTS = 109,  // 用户邮箱已存在。
+    USER_NOT_FOUND = 110,  // 用户不存在。
+    USER_PASSWORD_MISMATCH = 111,  // 用户名或密码错误。
+    USER_PASSWORD_HASH_ERROR = 112,  // bcrypt 密码处理失败或存储格式无效。
+    USER_SESSION_INVALID = 113,  // 登录会话不存在或已失效。
+    USER_ACCESS_DENIED = 114,  // 禁止访问其他用户的个人信息。
+    USER_VERIFY_CODE_INVALID = 115,  // 验证码不存在、过期、已使用或与邮箱/正文不匹配。
     // 文件子服务：200~299，命名格式 FILE_xxx_xxx。
     // 数据库子服务：300~399，命名格式 DB_xxx_xxx。
     // Excel 解析子服务：400~499，命名格式 EXCEL_xxx_xxx。

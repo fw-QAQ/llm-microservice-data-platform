@@ -17,7 +17,6 @@
 namespace userService::test {
 namespace {
 
-/** @brief 读取测试配置。 @param name 环境变量名。 @param fallback 默认值。 @return 配置文本。 */
 std::string environment(const char* name, const char* fallback = nullptr) {
     const char* value = std::getenv(name);
     if (value != nullptr) {
@@ -29,7 +28,6 @@ std::string environment(const char* name, const char* fallback = nullptr) {
     throw std::runtime_error(std::string("Missing test environment variable: ") + name);
 }
 
-/** @brief 读取测试 MySQL 配置。 @return 不含硬编码密码的连接配置。 */
 biteodb::mysql_settings mysqlSettings() {
     biteodb::mysql_settings settings;
     settings.host = environment("CHAT2DATA_MYSQL_HOST", "192.168.88.128");
@@ -41,7 +39,6 @@ biteodb::mysql_settings mysqlSettings() {
     return settings;
 }
 
-/** @brief 读取测试 Redis 配置。 @return 不含硬编码密码的连接配置。 */
 biteredis::redis_settings redisSettings() {
     biteredis::redis_settings settings;
     settings.host = environment("CHAT2DATA_REDIS_HOST", "192.168.88.128");
