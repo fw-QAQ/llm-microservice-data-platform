@@ -107,6 +107,15 @@ public:
      */
     PublicUserInfo getUserInfo(const std::string& sessionId, const std::string& userId = "");
 
+    /**
+     * @brief 检查会话及用户在线状态，并返回有效会话的所属用户 ID。
+     * @param sessionId 非空会话 ID。
+     * @param userId 输出用户 ID；每次调用先清空，无效会话返回时保持为空。
+     * @return 会话和用户均存在且用户为 ONLINE 时返回 true，否则返回 false。
+     * @throws chat2Data::Chat2DataException 参数、缓存或后端故障；检查后并发退出导致归属丢失也报告异常。
+     */
+    bool isSessionValid(const std::string& sessionId, std::string& userId);
+
 private:
     /**
      * @brief 按用户 ID 读取旁路缓存，未命中时查 MySQL 并回填。

@@ -25,6 +25,7 @@ enum class ErrorCode : int {
     USER_SESSION_INVALID = 113,  // 登录会话不存在或已失效。
     USER_ACCESS_DENIED = 114,  // 禁止访问其他用户的个人信息。
     USER_VERIFY_CODE_INVALID = 115,  // 验证码不存在、过期、已使用或与邮箱/正文不匹配。
+    USER_BUSINESS_ERROR = 116,  // 用户业务发生未分类异常或返回无效结果。
     // 文件子服务：200~299，命名格式 FILE_xxx_xxx。
     // 数据库子服务：300~399，命名格式 DB_xxx_xxx。
     // Excel 解析子服务：400~499，命名格式 EXCEL_xxx_xxx。

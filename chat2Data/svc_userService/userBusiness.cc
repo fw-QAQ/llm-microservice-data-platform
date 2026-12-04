@@ -361,6 +361,18 @@ PublicUserInfo UserBusiness::getUserInfo(const std::string& sessionId, const std
     return userInfo;
 }
 
+bool UserBusiness::isSessionValid(const std::string& sessionId, std::string& userId) {
+    //1.清空输出，复用会话管理器检查会话存在性和用户在线状态
+    userId.clear();
+    if (!_sessionManager->isSessionValid(sessionId)) {
+        return false;
+    }
+
+    //2.仅为有效会话查询归属；两次调用间若发生退出，异常交由 RPC 层封装，不返回空用户的有效会话
+    userId = _sessionManager->getUserId(sessionId);
+    return true;
+}
+
 std::optional<UserInfo> UserBusiness::getUserById(const std::string& userId) {
     //1.先读取用户 ID 缓存，命中时直接返回，不延长原 TTL
     auto userInfo = _userData->getUserByIdFromCache(userId);

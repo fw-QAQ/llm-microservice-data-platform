@@ -1,4 +1,4 @@
-# 用户业务逻辑层
+# 用户业务与 RPC 服务层
 
 当前业务源码在 `/home/dev/workspace/llm-microservice-data-platform/chat2Data` 维护。
 工作区 `chat2DataProj/chat2data-tech/chat2Data` 的对应目录通过符号链接访问这些源码。
@@ -33,11 +33,11 @@ RPC 信道管理器仍是预留依赖，当前可不传入。
 - 密码处理继续使用已有 `hashPassword()`、`verifyPassword()`；状态同步、登录补偿及验证码原子消费保持原有边界。
 
 协议以 `proto/userService.proto` 为依据，包名为 `chat2Data.userService`，保留用户提供的 25 个消息和 10 个 RPC 方法。
-工作区同名路径链接到业务仓库中的协议文件。协议已通过 `protoc` 校验，但对外 RPC 服务端仍按约定暂缓接入。
+工作区同名路径链接到业务仓库中的协议文件。协议已接入 CMake 自动生成，并由 `UserServiceImpl` 实现全部 10 个 RPC；用户服务独立进程的启动与注册仍待后续模块接入。
 
 | 协议方法 | 当前业务对应行为 | 返回字段约定 |
 | --- | --- | --- |
-| `ValidNickname` / `ValidEmail` | 校验格式并检查唯一性 | RPC 层后续映射到错误码，无额外结果字段 |
+| `ValidNickname` / `ValidEmail` | 校验格式并检查唯一性 | RPC 层映射到错误码，无额外结果字段 |
 | `UserRegister` | bcrypt 后保存用户 | 业务返回用户 ID 供内部使用，协议响应不额外增加用户字段 |
 | `PasswdLogin` | 昵称优先、邮箱回退，校验密码后创建会话并置为在线 | `result.session_id` |
 | `VcodeLogin` | 校验并一次性消费验证码，创建会话并置为在线 | `result.session_id` |
@@ -45,9 +45,9 @@ RPC 信道管理器仍是预留依赖，当前可不传入。
 | `GetCode` | 六位数字码、UUID 和 Redis 五分钟记录，邮件调用保留 TODO | `result.code_id` |
 | `Logout` | 删除指定会话，依据剩余设备会话更新状态并删除旧缓存 | 无额外结果字段 |
 | `GetUserInfo` | 使用 `session_id` 与可选目标 `user_id` 获取本人公开信息 | `result.user_info` 仅含 `user_id`、`nickname`、`email` |
-| `IsSessionValid` | 后续 RPC 层复用现有会话管理器的有效性与归属查询 | `is_valid`、`user_id` |
+| `IsSessionValid` | `UserBusiness::isSessionValid` 复用会话管理器的有效性与归属查询 | `is_valid`、`user_id` |
 
-`request_id`、`error_code`、`error_msg` 由后续 RPC 层封装，业务层不伪造传输层响应。
+`request_id`、`error_code`、`error_msg` 由当前 RPC 层封装，业务层只返回业务数据。
 
 ## 验证码流程与 RPC 边界
 
@@ -69,7 +69,7 @@ RPC 信道管理器仍是预留依赖，当前可不传入。
 重载已分别合并到业务仓库的脚手架源码及当前构建实际使用的脚手架源码，并重新构建安装。
 
 `getVerifyCode()` 已在保存验证码成功后、返回 `codeId` 前标注调用邮件子服务发送验证码的 TODO。
-邮件投递、通知 RPC 和用户服务对外 RPC 仍待接入。本轮测试通过直接调用业务方法、
+邮件投递和通知 RPC 仍待接入。原业务层测试通过直接调用业务方法、
 查询真实 Redis 记录验证生成和登录逻辑，没有发送真实验证码邮件。
 
 ## 注释约定
@@ -115,7 +115,7 @@ RPC 信道管理器仍是预留依赖，当前可不传入。
 cmake -S . -B build
 cmake --build build -j 4
 ctest --test-dir build --output-on-failure \
-  -R '^chat2_data_(user_data|session_data|verify_code_data|error_handler|session_manager|user_business)_test$'
+  -R '^chat2_data_(user_data|session_data|verify_code_data|error_handler|session_manager|user_business|user_rpc)_test$'
 ```
 
 数据集成测试复用 `testSupport`，需要通过 `CHAT2DATA_MYSQL_*`、`CHAT2DATA_REDIS_*`
@@ -138,3 +138,38 @@ ctest --test-dir build --output-on-failure \
 构建和测试日志分别位于 `build/businessFlowProtoBuild.log`、`build/businessFlowProtoTests.log`。
 
 本次按图片和协议对齐后，完整模块构建成功；相关 6 个测试程序共 101 个用例全部通过。
+
+
+## 用户 RPC 服务层
+
+`UserServiceImpl` 位于 `userService` 命名空间，继承协议生成的
+`chat2Data::userService::UserService`，构造时接收外部创建的 `std::shared_ptr<UserBusiness>`。
+全部 RPC 按“ClosureGuard → 请求解析与必填校验 → 业务调用 → 响应封装 → 异常处理”展开，
+完成回调在正常返回、提前返回和异常转换后均只执行一次。详细字段格式继续由业务层校验。
+
+- 每次调用清空旧响应并回显 `request_id`；允许空请求 ID，不改变业务字段约束。
+- 缺少必填业务字段返回 `USER_INVALID_ARGUMENT`。`GetUserInfo.user_id` 可省略，传入时由业务层校验归属。
+- 唯一性检查为 false 时，分别返回 `USER_NICKNAME_EXISTS`、`USER_EMAIL_EXISTS`。
+- 已知业务异常沿用原错误码和 `error2String()` 描述；其他异常统一返回 `USER_BUSINESS_ERROR`（116）。
+  不把原始异常正文、密码或验证码正文写入响应或 RPC 日志。
+- 成功只设置 `SUCCESS`，`error_msg` 保持为空；失败响应清除 `result`、有效会话标志和用户 ID。
+- `IsSessionValid` 查询完成但会话无效时返回 `SUCCESS`、`is_valid=false` 和空 `user_id`；
+  后端故障仍返回非零错误码。有效时返回 `is_valid=true` 和所属用户 ID。
+- 注册和会话登录响应没有结果字段；获取验证码只返回 `result.code_id`；
+  密码和验证码登录返回 `result.session_id`；个人信息只有 `result.user_info` 的三个公开字段。
+
+协议原有 25 个消息、10 个 RPC、字段名与编号保持原样。`proto/CMakeLists.txt`
+支持独立构建和根项目构建，在 `proto/protoCode` 生成 `.pb.h/.pb.cc`，
+这些生成文件由 `proto/.gitignore` 排除。其他模块可链接 `chat2Data::proto` 和 `chat2Data::userRpc`。
+
+`test/svc_userService/rpcImpl/userServiceImplTest.cc` 覆盖全部方法的必填参数、Redis 异常，
+以及涉及 MySQL 的九个方法的数据库异常；另验证成功路径、业务失败、字段结构、响应复用、
+回调次数、Protobuf 序列化和本机临时端口上的真实 BRPC 请求。
+测试沿用既有环境变量与测试记录清理机制，邮件投递不在此次验证范围内。
+
+本次 RPC 验证：完整项目构建及 `proto` 独立构建均通过；原有六个测试程序的 103 个用例通过，
+新增 RPC 测试程序的 15 个用例通过，合计 118 个用例。现有根构建启用
+`-Wall -Wextra -Wpedantic -Werror`、ASan 和 UBSan。
+真实 BRPC 测试从 `server.options()` 复制配置，沿用服务器持有的消息工厂，
+避免当前旧版库在默认配置被覆盖时丢失工厂指针；不关闭或屏蔽内存检查。
+验证结果记录在 `build/userRpcVerification.json`，构建及测试日志位于同目录 `userRpc*.log`。

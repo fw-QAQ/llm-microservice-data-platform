@@ -27,6 +27,7 @@ std::string error2String(ErrorCode errorCode) {
         {ErrorCode::USER_SESSION_INVALID, "登录会话不存在或已失效"},
         {ErrorCode::USER_ACCESS_DENIED, "禁止访问其他用户的个人信息"},
         {ErrorCode::USER_VERIFY_CODE_INVALID, "验证码无效、已过期、已使用或不匹配"},
+        {ErrorCode::USER_BUSINESS_ERROR, "用户业务处理失败"},
         // 文件子服务错误描述：200~299。
         // 数据库子服务错误描述：300~399。
         // Excel 解析子服务错误描述：400~499。
