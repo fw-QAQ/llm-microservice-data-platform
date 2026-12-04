@@ -12,12 +12,13 @@ namespace userService {
 class UserData {
 public:
     /**
-     * @brief 在类内调用脚手架工厂，创建 MySQL 和 Redis 句柄。
-     * @param mysqlConfig MySQL 连接、认证和连接池配置。
-     * @param redisConfig Redis 连接、认证和连接池配置。
-     * @note 工厂按需建立网络连接，实际操作时报告连接或认证错误。
+     * @brief 保存构建器统一创建的 MySQL 和 Redis 共享句柄。
+     * @param database 非空 ODB 数据库对象，与会话数据层共享同一连接池。
+     * @param redis 非空 Redis 客户端，与会话、验证码数据层共享同一连接池。
+     * @throws chat2Data::Chat2DataException 任一句柄为空时报 USER_INVALID_ARGUMENT。
+     * @note 本类不创建连接句柄，实际操作时按原有错误码报告连接或认证错误。
      */
-    UserData(const MysqlConfig& mysqlConfig, const RedisConfig& redisConfig);
+    UserData(std::shared_ptr<odb::database> database, std::shared_ptr<sw::redis::Redis> redis);
 
     /**
      * @brief 按业务用户 ID 向 MySQL 保存用户，已存在则更新，不存在则插入。
@@ -100,8 +101,8 @@ public:
     void deleteUserCache(const UserInfo& userInfo);
 
 private:
-    std::shared_ptr<odb::database> _database;  // 由类内 DBFactory 创建的 ODB MySQL 句柄。
-    std::shared_ptr<sw::redis::Redis> _redis;  // 由类内 RedisFactory 创建的 Redis++ 客户端。
+    std::shared_ptr<odb::database> _database;  // 构建器注入的共享 ODB MySQL 对象及连接池。
+    std::shared_ptr<sw::redis::Redis> _redis;  // 构建器注入的共享 Redis++ 客户端及连接池。
     static constexpr int USER_CACHE_TTL_SECONDS = 60 * 60;  // 1 小时过期。
 };
 

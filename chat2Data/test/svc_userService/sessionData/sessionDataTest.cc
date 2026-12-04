@@ -9,19 +9,16 @@ namespace {
 
 using SessionDataTest = DataTest;
 
-// 验证类内工厂初始化会拒绝无效配置。
-TEST_F(SessionDataTest, RejectsInvalidFactoryConfigurations) {
-    auto mysql = _mysqlSettings;
-    mysql.host.clear();
-    expectError([&] { SessionData data(mysql, _redisSettings); }, chat2Data::ErrorCode::USER_INVALID_ARGUMENT);
-    auto redis = _redisSettings;
-    redis.host.clear();
-    expectError([&] { SessionData data(_mysqlSettings, redis); }, chat2Data::ErrorCode::USER_INVALID_ARGUMENT);
+// 数据类只保存外部注入的对象，空依赖属于组装错误。
+TEST_F(SessionDataTest, RejectsNullInjectedDependencies) {
+    expectError([&] { SessionData data(nullptr, _redis); }, chat2Data::ErrorCode::USER_INVALID_ARGUMENT);
+    expectError([&] { SessionData data(_database, nullptr); }, chat2Data::ErrorCode::USER_INVALID_ARGUMENT);
+    expectError([&] { SessionData data(nullptr, nullptr); }, chat2Data::ErrorCode::USER_INVALID_ARGUMENT);
 }
 
 // 验证 Redis 不可连接时，MySQL 保存、查询、删除独立工作。
 TEST_F(SessionDataTest, MysqlInterfacesWorkWithoutRedis) {
-    SessionData data(_mysqlSettings, badRedisSettings());
+    SessionData data(_database, biteredis::RedisFactory::create(badRedisSettings()));
     const auto session = makeSession(makeUser()._userId);
     EXPECT_FALSE(data.getSessionById(session._sessionId));
     data.saveSession(session);
@@ -36,7 +33,7 @@ TEST_F(SessionDataTest, MysqlInterfacesWorkWithoutRedis) {
 
 // 验证 MySQL 查询不读取缓存，也不回填缓存。
 TEST_F(SessionDataTest, MysqlReadsIgnoreAndDoNotFillRedis) {
-    SessionData data(_mysqlSettings, _redisSettings);
+    SessionData data(_database, _redis);
     const auto session = makeSession(makeUser()._userId);
     data.saveSession(session);
     EXPECT_TRUE(data.getSessionById(session._sessionId));
@@ -50,7 +47,7 @@ TEST_F(SessionDataTest, MysqlReadsIgnoreAndDoNotFillRedis) {
 
 // 验证保存、删除 MySQL 记录都不自动失效 Redis。
 TEST_F(SessionDataTest, MysqlWritesLeaveRedisUntouched) {
-    SessionData data(_mysqlSettings, _redisSettings);
+    SessionData data(_database, _redis);
     const auto session = makeSession(makeUser()._userId);
     data.updateSessionCache(session);
     data.saveSession(session);
@@ -61,7 +58,7 @@ TEST_F(SessionDataTest, MysqlWritesLeaveRedisUntouched) {
 
 // 验证 MySQL 不可连接时，Redis 的回填、查询和删除仍能工作。
 TEST_F(SessionDataTest, RedisInterfacesWorkWithoutMysql) {
-    SessionData data(badMysqlSettings(), _redisSettings);
+    SessionData data(biteodb::DBFactory::mysql(badMysqlSettings()), _redis);
     const auto session = makeSession(makeUser()._userId);
     EXPECT_FALSE(data.getSessionByIdFromCache(session._sessionId));
     data.updateSessionCache(session);
@@ -73,7 +70,7 @@ TEST_F(SessionDataTest, RedisInterfacesWorkWithoutMysql) {
 
 // 验证指定会话删除不影响同一用户的其他会话。
 TEST_F(SessionDataTest, MultipleSessionsBelongToOneUser) {
-    SessionData data(_mysqlSettings, _redisSettings);
+    SessionData data(_database, _redis);
     const auto user = makeUser();
     const auto first = makeSession(user._userId);
     const auto second = makeSession(user._userId);
@@ -86,7 +83,7 @@ TEST_F(SessionDataTest, MultipleSessionsBelongToOneUser) {
 
 // 验证重复 ID 不会覆盖 MySQL 原记录。
 TEST_F(SessionDataTest, RejectsDuplicateSessionId) {
-    SessionData data(_mysqlSettings, _redisSettings);
+    SessionData data(_database, _redis);
     auto session = makeSession(makeUser()._userId);
     data.saveSession(session);
     session._userId = makeUser()._userId;
@@ -96,7 +93,7 @@ TEST_F(SessionDataTest, RejectsDuplicateSessionId) {
 
 // 验证会话 Hash 固定 259200 秒过期，过期后的缓存查询不回源 MySQL。
 TEST_F(SessionDataTest, UsesThreeDayTtlAndCacheMissStaysEmpty) {
-    SessionData data(_mysqlSettings, _redisSettings);
+    SessionData data(_database, _redis);
     const auto session = makeSession(makeUser()._userId);
     data.saveSession(session);
     data.updateSessionCache(session);
@@ -114,7 +111,7 @@ TEST_F(SessionDataTest, UsesThreeDayTtlAndCacheMissStaysEmpty) {
 
 // 验证数据库中没有记录时，数据库删除也不会处理孤立缓存。
 TEST_F(SessionDataTest, MysqlDeleteDoesNotTouchOrphanedCache) {
-    SessionData data(_mysqlSettings, _redisSettings);
+    SessionData data(_database, _redis);
     const auto session = makeSession(makeUser()._userId);
     data.updateSessionCache(session);
     EXPECT_FALSE(data.getSessionById(session._sessionId));
@@ -124,7 +121,7 @@ TEST_F(SessionDataTest, MysqlDeleteDoesNotTouchOrphanedCache) {
 
 // 验证缓存损坏只报告缓存错误，不执行回源或修复。
 TEST_F(SessionDataTest, InvalidCacheIsReportedWithoutFallback) {
-    SessionData data(_mysqlSettings, _redisSettings);
+    SessionData data(_database, _redis);
     const auto session = makeSession(makeUser()._userId);
     data.saveSession(session);
     data.updateSessionCache(session);
@@ -144,12 +141,12 @@ TEST_F(SessionDataTest, InvalidCacheIsReportedWithoutFallback) {
 // 验证后端故障只由相应的接口报告。
 TEST_F(SessionDataTest, BackendErrorsRemainSeparated) {
     const auto session = makeSession(makeUser()._userId);
-    SessionData badRedis(_mysqlSettings, badRedisSettings());
+    SessionData badRedis(_database, biteredis::RedisFactory::create(badRedisSettings()));
     badRedis.saveSession(session);
     expectError([&] { badRedis.updateSessionCache(session); }, chat2Data::ErrorCode::USER_REDIS_ERROR);
     expectError([&] { badRedis.deleteSessionFromCache(session._sessionId); }, chat2Data::ErrorCode::USER_REDIS_ERROR);
     EXPECT_TRUE(badRedis.deleteSession(session._sessionId));
-    SessionData badMysql(badMysqlSettings(), _redisSettings);
+    SessionData badMysql(biteodb::DBFactory::mysql(badMysqlSettings()), _redis);
     badMysql.updateSessionCache(session);
     expectError([&] { badMysql.saveSession(session); }, chat2Data::ErrorCode::USER_MYSQL_ERROR);
     expectError([&] { badMysql.getSessionById(session._sessionId); }, chat2Data::ErrorCode::USER_MYSQL_ERROR);
@@ -159,7 +156,7 @@ TEST_F(SessionDataTest, BackendErrorsRemainSeparated) {
 
 // 验证各接口拒绝空会话信息和空会话 ID。
 TEST_F(SessionDataTest, RejectsInvalidArguments) {
-    SessionData data(_mysqlSettings, _redisSettings);
+    SessionData data(_database, _redis);
     const auto invalid = chat2Data::ErrorCode::USER_INVALID_ARGUMENT;
     expectError([&] { data.saveSession(SessionInfo{}); }, invalid);
     expectError([&] { data.getSessionById(""); }, invalid);

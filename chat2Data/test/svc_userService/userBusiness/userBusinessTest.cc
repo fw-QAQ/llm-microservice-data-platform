@@ -6,6 +6,7 @@
 #include <set>
 #include <stdexcept>
 #include <thread>
+#include <vector>
 
 #include <bite_scaffold/util.h>
 #include <odb/database.hxx>
@@ -29,10 +30,10 @@ class UserBusinessTest : public DataTest {
 protected:
     void SetUp() override {
         DataTest::SetUp();
-        _users = std::make_shared<UserData>(_mysqlSettings, _redisSettings);
-        _sessions = std::make_shared<SessionData>(_mysqlSettings, _redisSettings);
+        _users = std::make_shared<UserData>(_database, _redis);
+        _sessions = std::make_shared<SessionData>(_database, _redis);
         _manager = std::make_shared<SessionManager>(_sessions, _users);
-        _verifyCodes = std::make_shared<VerifyCodeData>(_redisSettings);
+        _verifyCodes = std::make_shared<VerifyCodeData>(_redis);
         _business = std::make_unique<UserBusiness>(_manager, _users, _verifyCodes);
     }
     UserInfo registerUser(const std::string& password = "correct-password") {
@@ -137,6 +138,16 @@ TEST_F(UserBusinessTest, NicknameTakesPriorityOverMatchingEmail) {
 }
 
 // 验证错误密码与未知用户均不会创建会话。
+TEST_F(UserBusinessTest, RejectsInvalidPasswordsBeforeLookingUpUsers) {
+    const std::string username = makeUser()._nickname;
+    const std::vector<std::string> passwords = {
+        "", std::string(73, 'p'), std::string("a\0b", 3)
+    };
+    for (const std::string& password : passwords) {
+        expectError([&] { _business->passwordLogin(username, password); }, ErrorCode::USER_INVALID_ARGUMENT);
+    }
+}
+
 TEST_F(UserBusinessTest, WrongCredentialsCannotCreateSessions) {
     const auto user = registerUser();
     expectError([&] { _business->passwordLogin(user._nickname, "wrong-password"); },
@@ -169,7 +180,7 @@ TEST_F(UserBusinessTest, UserCacheFollowsCacheAsideWithoutSlidingTtl) {
     EXPECT_GT(_redis->ttl("user:" + user._userId), 3590);
     EXPECT_GT(_redis->ttl("user:nickname:" + user._nickname), 3590);
     EXPECT_GT(_redis->ttl("user:email:" + user._email), 3590);
-    auto cachedUsers = std::make_shared<UserData>(badMysqlSettings(), _redisSettings);
+    auto cachedUsers = std::make_shared<UserData>(biteodb::DBFactory::mysql(badMysqlSettings()), _redis);
     UserBusiness cached(_manager, cachedUsers);
     ASSERT_TRUE(_redis->expire("user:nickname:" + user._nickname, 20));
     EXPECT_FALSE(cached.isNicknameUnique(user._nickname));
@@ -186,7 +197,7 @@ TEST_F(UserBusinessTest, CorruptCacheAndBackendErrorsAreReported) {
     _redis->hset("user:nickname:" + user._nickname, "password", "invalid-json");
     expectError([&] { _business->passwordLogin(user._nickname, "correct-password"); },
                 ErrorCode::USER_CACHE_FORMAT_ERROR);
-    auto badUsers = std::make_shared<UserData>(_mysqlSettings, badRedisSettings());
+    auto badUsers = std::make_shared<UserData>(_database, biteredis::RedisFactory::create(badRedisSettings()));
     UserBusiness badRedis(_manager, badUsers);
     expectError([&] { badRedis.isEmailUnique(user._email); }, ErrorCode::USER_REDIS_ERROR);
     const auto session = makeSession(user._userId);
@@ -266,7 +277,7 @@ TEST_F(UserBusinessTest, ConcurrentRegistrationHasOneWinner) {
 // 验证保存入口可同步状态，DB/Redis 仍保持分离，并明确报告无用户、无效参数和连接失败。
 TEST_F(UserBusinessTest, StatusAndCacheDataOperationsRemainIndependent) {
     const auto user = registerUser();
-    UserData badRedis(_mysqlSettings, badRedisSettings());
+    UserData badRedis(_database, biteredis::RedisFactory::create(badRedisSettings()));
     badRedis.saveUser(user, true);
     EXPECT_EQ(badRedis.getUserById(user._userId)->_status, UserStatus::OFFLINE);
     const auto session = makeSession(user._userId);
@@ -275,7 +286,7 @@ TEST_F(UserBusinessTest, StatusAndCacheDataOperationsRemainIndependent) {
     EXPECT_EQ(badRedis.getUserById(user._userId)->_status, UserStatus::ONLINE);
     expectError([&] { badRedis.deleteUserCache(user); }, ErrorCode::USER_REDIS_ERROR);
     _users->updateUserCache(*_users->getUserById(user._userId));
-    UserData badMysql(badMysqlSettings(), _redisSettings);
+    UserData badMysql(biteodb::DBFactory::mysql(badMysqlSettings()), _redis);
     EXPECT_NO_THROW(badMysql.deleteUserCache(user));
     EXPECT_EQ(_redis->exists("user:" + user._userId), 0);
     EXPECT_EQ(_redis->exists("user:nickname:" + user._nickname), 0);
@@ -414,7 +425,6 @@ TEST_F(UserBusinessTest, GeneratesSixDigitCodeAndStoresCompleteRecord) {
     const auto after = std::chrono::duration_cast<std::chrono::seconds>(
         std::chrono::system_clock::now().time_since_epoch()).count();
     EXPECT_LE(code->_createdAt, after);
-    EXPECT_FALSE(code->_used);
     EXPECT_GT(_redis->ttl("verifyCode:" + codeId), 290);
     EXPECT_LE(_redis->ttl("verifyCode:" + codeId), 300);
 }
@@ -430,7 +440,10 @@ TEST_F(UserBusinessTest, CodeGenerationRejectsInvalidEmailAndMissingDependency) 
 
 // 验证生成和保存验证码可以独立于 MySQL 工作，不要求在生成阶段查询用户表。
 TEST_F(UserBusinessTest, CodeGenerationWorksWithoutMysql) {
-    UserBusiness business(_manager, std::make_shared<UserData>(badMysqlSettings(), _redisSettings), _verifyCodes);
+    UserBusiness business(
+        _manager,
+        std::make_shared<UserData>(biteodb::DBFactory::mysql(badMysqlSettings()), _redis),
+        _verifyCodes);
     const auto email = makeCode()._email;
     const auto codeId = business.getVerifyCode(email);
     _keys.push_back("verifyCode:" + codeId);
@@ -440,7 +453,10 @@ TEST_F(UserBusinessTest, CodeGenerationWorksWithoutMysql) {
 
 // 验证保存失败会报告 Redis 异常，不能返回一个未保存成功的验证码 ID。
 TEST_F(UserBusinessTest, CodeGenerationReportsRedisFailure) {
-    UserBusiness business(_manager, _users, std::make_shared<VerifyCodeData>(badRedisSettings()));
+    UserBusiness business(
+        _manager,
+        _users,
+        std::make_shared<VerifyCodeData>(biteredis::RedisFactory::create(badRedisSettings())));
     expectError([&] { business.getVerifyCode("user@test.invalid"); }, ErrorCode::USER_REDIS_ERROR);
 }
 
@@ -479,27 +495,24 @@ TEST_F(UserBusinessTest, ConcurrentCodeGenerationStoresIndependentRecords) {
     EXPECT_EQ(codeIds.size(), workers.size());
 }
 
-// 验证验证码登录创建会话并同步在线状态，消费后保留 TTL 且不能再次登录。
+// 验证验证码登录创建会话并同步在线状态，消费后缓存已删除且不能再次登录。
 TEST_F(UserBusinessTest, VerifyCodeLoginCreatesSessionAndConsumesCodeOnce) {
     const auto user = registerUser();
     const auto codeId = generateCode(user._email);
     const auto code = _verifyCodes->getVerifyCodeById(codeId);
     ASSERT_TRUE(code);
     const auto key = "verifyCode:" + codeId;
-    const auto ttl = _redis->pttl(key);
     const auto sessionId = codeLogin(user._email, code->_code, codeId);
     EXPECT_EQ(_manager->getUserId(sessionId), user._userId);
     EXPECT_EQ(_business->getUserInfo(sessionId)._email, user._email);
     EXPECT_EQ(loadUser(user._userId)->getStatus(), UserStatus::ONLINE);
     EXPECT_FALSE(_verifyCodes->getVerifyCodeById(codeId));
-    EXPECT_EQ(_redis->exists(key), 1);
-    EXPECT_GT(_redis->pttl(key), 0);
-    EXPECT_LE(_redis->pttl(key), ttl);
+    EXPECT_EQ(_redis->exists(key), 0);
     expectError([&] { _business->verifyCodeLogin(user._email, code->_code, codeId); },
                 ErrorCode::USER_VERIFY_CODE_INVALID);
 }
 
-// 验证邮箱或验证码正文不匹配时拒绝登录，原验证码保持未使用状态。
+// 验证邮箱或验证码正文不匹配时拒绝登录，原验证码仍保存在缓存中。
 TEST_F(UserBusinessTest, VerifyCodeMismatchDoesNotConsumeRecord) {
     const auto user = registerUser();
     const auto codeId = generateCode(user._email);
@@ -515,17 +528,17 @@ TEST_F(UserBusinessTest, VerifyCodeMismatchDoesNotConsumeRecord) {
     EXPECT_EQ(loadUser(user._userId)->getStatus(), UserStatus::OFFLINE);
 }
 
-// 验证缺失、已使用、Redis 过期、创建时间超时和未来时间的验证码均无法登录。
-TEST_F(UserBusinessTest, VerifyCodeLoginRejectsMissingUsedExpiredAndFutureRecords) {
+// 验证缺失、已消费删除、Redis 过期、创建时间超时和未来时间的验证码均无法登录。
+TEST_F(UserBusinessTest, VerifyCodeLoginRejectsMissingConsumedExpiredAndFutureRecords) {
     const auto user = registerUser();
     const auto missing = makeCode();
     expectError([&] { _business->verifyCodeLogin(user._email, "123456", missing._codeId); },
                 ErrorCode::USER_VERIFY_CODE_INVALID);
-    const auto usedId = generateCode(user._email);
-    const auto used = _verifyCodes->getVerifyCodeById(usedId);
-    ASSERT_TRUE(used);
-    ASSERT_TRUE(_verifyCodes->deleteVerifyCode(usedId));
-    expectError([&] { _business->verifyCodeLogin(user._email, used->_code, usedId); },
+    const auto consumedId = generateCode(user._email);
+    const auto consumed = _verifyCodes->getVerifyCodeById(consumedId);
+    ASSERT_TRUE(consumed);
+    ASSERT_TRUE(_verifyCodes->deleteVerifyCode(consumedId));
+    expectError([&] { _business->verifyCodeLogin(user._email, consumed->_code, consumedId); },
                 ErrorCode::USER_VERIFY_CODE_INVALID);
     const auto expiredId = generateCode(user._email);
     const auto expired = _verifyCodes->getVerifyCodeById(expiredId);
@@ -568,9 +581,15 @@ TEST_F(UserBusinessTest, VerifyCodeLoginReportsBackendFailuresBeforeConsumption)
     const auto codeId = generateCode(user._email);
     const auto code = _verifyCodes->getVerifyCodeById(codeId);
     ASSERT_TRUE(code);
-    UserBusiness badRedis(_manager, _users, std::make_shared<VerifyCodeData>(badRedisSettings()));
+    UserBusiness badRedis(
+        _manager,
+        _users,
+        std::make_shared<VerifyCodeData>(biteredis::RedisFactory::create(badRedisSettings())));
     expectError([&] { badRedis.verifyCodeLogin(user._email, code->_code, codeId); }, ErrorCode::USER_REDIS_ERROR);
-    UserBusiness badMysql(_manager, std::make_shared<UserData>(badMysqlSettings(), _redisSettings), _verifyCodes);
+    UserBusiness badMysql(
+        _manager,
+        std::make_shared<UserData>(biteodb::DBFactory::mysql(badMysqlSettings()), _redis),
+        _verifyCodes);
     expectError([&] { badMysql.verifyCodeLogin(user._email, code->_code, codeId); }, ErrorCode::USER_MYSQL_ERROR);
     EXPECT_TRUE(_verifyCodes->getVerifyCodeById(codeId));
 }
@@ -627,10 +646,11 @@ TEST_F(UserBusinessTest, SessionFailureDoesNotRestoreConsumedVerifyCode) {
     const auto code = _verifyCodes->getVerifyCodeById(codeId);
     ASSERT_TRUE(code);
     auto unavailableManager = std::make_shared<SessionManager>(
-        std::make_shared<SessionData>(badMysqlSettings(), _redisSettings), _users);
+        std::make_shared<SessionData>(biteodb::DBFactory::mysql(badMysqlSettings()), _redis), _users);
     UserBusiness business(unavailableManager, _users, _verifyCodes);
     expectError([&] { business.verifyCodeLogin(user._email, code->_code, codeId); }, ErrorCode::USER_MYSQL_ERROR);
     EXPECT_FALSE(_verifyCodes->getVerifyCodeById(codeId));
+    EXPECT_EQ(_redis->exists("verifyCode:" + codeId), 0);
     EXPECT_EQ(loadUser(user._userId)->getStatus(), UserStatus::OFFLINE);
 }
 
@@ -674,7 +694,9 @@ TEST_F(UserBusinessTest, SessionLoginUpdateFailurePreservesExistingSession) {
     _sessionIds.push_back(sessionId);
     _keys.push_back("session:" + sessionId);
     EXPECT_FALSE(_manager->isSessionValid(sessionId));
-    UserBusiness unavailable(_manager, std::make_shared<UserData>(badMysqlSettings(), _redisSettings));
+    UserBusiness unavailable(
+        _manager,
+        std::make_shared<UserData>(biteodb::DBFactory::mysql(badMysqlSettings()), _redis));
     expectError([&] { unavailable.sessionLogin(sessionId); }, ErrorCode::USER_MYSQL_ERROR);
     EXPECT_TRUE(_sessions->getSessionById(sessionId));
     EXPECT_EQ(loadUser(user._userId)->getStatus(), UserStatus::OFFLINE);

@@ -127,7 +127,12 @@ VerifyCodeInfo DataTest::makeCode() {
     const auto now = std::chrono::duration_cast<std::chrono::seconds>(
         std::chrono::system_clock::now().time_since_epoch()).count();
     _keys.push_back("verifyCode:" + id);
-    return VerifyCodeInfo{id, "654321", id + "@test.invalid", now, false};
+    VerifyCodeInfo codeInfo;
+    codeInfo._codeId = id;
+    codeInfo._code = "654321";
+    codeInfo._email = id + "@test.invalid";
+    codeInfo._createdAt = now;
+    return codeInfo;
 }
 
 std::shared_ptr<chat2Data::UserEntity> DataTest::loadUser(const std::string& userId) {

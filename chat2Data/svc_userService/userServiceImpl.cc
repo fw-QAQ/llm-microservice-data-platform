@@ -45,10 +45,6 @@ void UserServiceImpl::ValidNickname(google::protobuf::RpcController*,
     response->Clear();
     response->set_request_id(request->request_id());
     const auto& nickname = request->nickname();
-    if (nickname.empty()) {
-        setError(response, chat2Data::ErrorCode::USER_INVALID_ARGUMENT);
-        return;
-    }
 
     try {
         //3.调用业务层，详细格式校验和数据操作由既有业务接口完成
@@ -81,10 +77,6 @@ void UserServiceImpl::ValidEmail(google::protobuf::RpcController*,
     response->Clear();
     response->set_request_id(request->request_id());
     const auto& email = request->email();
-    if (email.empty()) {
-        setError(response, chat2Data::ErrorCode::USER_INVALID_ARGUMENT);
-        return;
-    }
 
     try {
         //3.调用业务层，详细格式校验和数据操作由既有业务接口完成
@@ -119,10 +111,6 @@ void UserServiceImpl::UserRegister(google::protobuf::RpcController*,
     const auto& nickname = request->nickname();
     const auto& password = request->password();
     const auto& email = request->email();
-    if (nickname.empty() || password.empty() || email.empty()) {
-        setError(response, chat2Data::ErrorCode::USER_INVALID_ARGUMENT);
-        return;
-    }
 
     try {
         //3.调用业务层，详细格式校验和数据操作由既有业务接口完成
@@ -154,10 +142,6 @@ void UserServiceImpl::SessionLogin(google::protobuf::RpcController*,
     response->Clear();
     response->set_request_id(request->request_id());
     const auto& sessionId = request->session_id();
-    if (sessionId.empty()) {
-        setError(response, chat2Data::ErrorCode::USER_INVALID_ARGUMENT);
-        return;
-    }
 
     try {
         //3.调用业务层，详细格式校验和数据操作由既有业务接口完成
@@ -187,10 +171,6 @@ void UserServiceImpl::PasswdLogin(google::protobuf::RpcController*,
     response->set_request_id(request->request_id());
     const auto& username = request->username();
     const auto& password = request->password();
-    if (username.empty() || password.empty()) {
-        setError(response, chat2Data::ErrorCode::USER_INVALID_ARGUMENT);
-        return;
-    }
 
     try {
         //3.调用业务层，详细格式校验和数据操作由既有业务接口完成
@@ -223,10 +203,6 @@ void UserServiceImpl::GetCode(google::protobuf::RpcController*,
     response->Clear();
     response->set_request_id(request->request_id());
     const auto& email = request->email();
-    if (email.empty()) {
-        setError(response, chat2Data::ErrorCode::USER_INVALID_ARGUMENT);
-        return;
-    }
 
     try {
         //3.调用业务层，详细格式校验和数据操作由既有业务接口完成
@@ -261,10 +237,6 @@ void UserServiceImpl::VcodeLogin(google::protobuf::RpcController*,
     const auto& email = request->email();
     const auto& verifyCode = request->verify_code();
     const auto& codeId = request->code_id();
-    if (email.empty() || verifyCode.empty() || codeId.empty()) {
-        setError(response, chat2Data::ErrorCode::USER_INVALID_ARGUMENT);
-        return;
-    }
 
     try {
         //3.调用业务层，详细格式校验和数据操作由既有业务接口完成
@@ -297,10 +269,6 @@ void UserServiceImpl::Logout(google::protobuf::RpcController*,
     response->Clear();
     response->set_request_id(request->request_id());
     const auto& sessionId = request->session_id();
-    if (sessionId.empty()) {
-        setError(response, chat2Data::ErrorCode::USER_INVALID_ARGUMENT);
-        return;
-    }
 
     try {
         //3.调用业务层，详细格式校验和数据操作由既有业务接口完成
@@ -330,10 +298,6 @@ void UserServiceImpl::GetUserInfo(google::protobuf::RpcController*,
     response->set_request_id(request->request_id());
     const auto& sessionId = request->session_id();
     const auto& userId = request->user_id();
-    if (sessionId.empty()) {
-        setError(response, chat2Data::ErrorCode::USER_INVALID_ARGUMENT);
-        return;
-    }
 
     try {
         //3.调用业务层，详细格式校验和数据操作由既有业务接口完成
@@ -369,10 +333,6 @@ void UserServiceImpl::IsSessionValid(google::protobuf::RpcController*,
     response->Clear();
     response->set_request_id(request->request_id());
     const auto& sessionId = request->session_id();
-    if (sessionId.empty()) {
-        setError(response, chat2Data::ErrorCode::USER_INVALID_ARGUMENT);
-        return;
-    }
 
     try {
         //3.调用业务层，详细格式校验和数据操作由既有业务接口完成

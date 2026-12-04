@@ -78,7 +78,7 @@ public:
      * @param codeId 获取验证码时返回的记录 ID。
      * @return 新会话 ID；用户在线状态已同步。
      * @throws chat2Data::Chat2DataException 参数无效、验证码失效/不匹配、用户不存在或后端操作失败。
-     * @note 验证码消费成功后发生后端错误时，该验证码仍保持已使用状态，需要重新获取。
+     * @note 验证码删除成功后发生后端错误时，不恢复已删除记录，需要重新获取。
      */
     std::string verifyCodeLogin(const std::string& email, const std::string& verifyCode, const std::string& codeId);
 

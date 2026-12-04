@@ -44,7 +44,6 @@ struct VerifyCodeInfo {
     std::string _code;  // 六位数字验证码字符串，保留前导零，邮件发送和登录校验使用同一正文。
     std::string _email;  // 验证码绑定的邮箱。
     std::int64_t _createdAt = 0;  // 创建时间，单位为 Unix 秒。
-    bool _used = false;  // 是否已经使用，使用后保留记录直到 Redis TTL 到期。
 };
 
 }  // namespace userService

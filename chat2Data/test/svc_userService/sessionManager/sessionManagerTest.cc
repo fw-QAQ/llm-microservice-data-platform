@@ -21,8 +21,8 @@ class SessionManagerTest : public DataTest {
 protected:
     void SetUp() override {
         DataTest::SetUp();
-        _data = std::make_shared<SessionData>(_mysqlSettings, _redisSettings);
-        _users = std::make_shared<UserData>(_mysqlSettings, _redisSettings);
+        _data = std::make_shared<SessionData>(_database, _redis);
+        _users = std::make_shared<UserData>(_database, _redis);
         _manager = std::make_shared<SessionManager>(_data, _users);
     }
     UserInfo makeOnlineUser() {
@@ -73,7 +73,9 @@ TEST_F(SessionManagerTest, CreatesDatabaseSessionAndFillsCacheOnRead) {
 TEST_F(SessionManagerTest, CacheHitWorksWithoutMysql) {
     const auto session = makeSession(makeOnlineUser()._userId);
     _data->updateSessionCache(session);
-    SessionManager manager(std::make_shared<SessionData>(badMysqlSettings(), _redisSettings), _users);
+    SessionManager manager(
+        std::make_shared<SessionData>(biteodb::DBFactory::mysql(badMysqlSettings()), _redis),
+        _users);
     EXPECT_EQ(manager.getUserId(session._sessionId), session._userId);
     _data->deleteSessionFromCache(session._sessionId);
     expectError([&] { manager.getUserId(session._sessionId); }, ErrorCode::USER_MYSQL_ERROR);
@@ -105,11 +107,15 @@ TEST_F(SessionManagerTest, DeleteIsIdempotentAndClearsOrphanedCache) {
 TEST_F(SessionManagerTest, ReportsDatabaseAndInvalidationFailuresSeparately) {
     const auto id = create(makeOnlineUser()._userId);
     ASSERT_TRUE(_manager->isSessionValid(id));
-    SessionManager badMysql(std::make_shared<SessionData>(badMysqlSettings(), _redisSettings), _users);
+    SessionManager badMysql(
+        std::make_shared<SessionData>(biteodb::DBFactory::mysql(badMysqlSettings()), _redis),
+        _users);
     expectError([&] { badMysql.deleteSession(id); }, ErrorCode::USER_MYSQL_ERROR);
     EXPECT_TRUE(_data->getSessionById(id));
     EXPECT_TRUE(_data->getSessionByIdFromCache(id));
-    SessionManager badRedis(std::make_shared<SessionData>(_mysqlSettings, badRedisSettings()), _users);
+    SessionManager badRedis(
+        std::make_shared<SessionData>(_database, biteredis::RedisFactory::create(badRedisSettings())),
+        _users);
     expectError([&] { badRedis.deleteSession(id); }, ErrorCode::USER_CACHE_INVALIDATION_ERROR);
     EXPECT_FALSE(_data->getSessionById(id));
     EXPECT_TRUE(_data->getSessionByIdFromCache(id));
@@ -120,7 +126,9 @@ TEST_F(SessionManagerTest, ReportsDatabaseAndInvalidationFailuresSeparately) {
 // 验证用户简化后的创建流程仅写 MySQL，Redis 不可用时仍可保存新的会话。
 TEST_F(SessionManagerTest, CreationWritesOnlyMysqlWhenRedisIsUnavailable) {
     const auto user = makeOnlineUser();
-    SessionManager badRedis(std::make_shared<SessionData>(_mysqlSettings, badRedisSettings()), _users);
+    SessionManager badRedis(
+        std::make_shared<SessionData>(_database, biteredis::RedisFactory::create(badRedisSettings())),
+        _users);
     const auto id = badRedis.createSession(user._userId);
     _sessionIds.push_back(id);
     _keys.push_back("session:" + id);
@@ -211,8 +219,8 @@ TEST_F(SessionManagerTest, ValidityReadsUserCacheWithoutMysqlOrSlidingTtl) {
     auto user = makeOnlineUser();
     const auto sessionId = create(user._userId);
     ASSERT_TRUE(_manager->isSessionValid(sessionId));
-    SessionManager cached(std::make_shared<SessionData>(badMysqlSettings(), _redisSettings),
-                          std::make_shared<UserData>(badMysqlSettings(), _redisSettings));
+    SessionManager cached(std::make_shared<SessionData>(biteodb::DBFactory::mysql(badMysqlSettings()), _redis),
+                          std::make_shared<UserData>(biteodb::DBFactory::mysql(badMysqlSettings()), _redis));
     ASSERT_TRUE(_redis->expire("session:" + sessionId, 20));
     ASSERT_TRUE(_redis->expire("user:" + user._userId, 20));
     EXPECT_TRUE(cached.isSessionValid(sessionId));
@@ -229,9 +237,11 @@ TEST_F(SessionManagerTest, ValidityReadsUserCacheWithoutMysqlOrSlidingTtl) {
 TEST_F(SessionManagerTest, ValidityPropagatesUserBackendFailures) {
     const auto user = makeOnlineUser();
     const auto sessionId = create(user._userId);
-    SessionManager badMysql(_data, std::make_shared<UserData>(badMysqlSettings(), _redisSettings));
+    SessionManager badMysql(_data, std::make_shared<UserData>(biteodb::DBFactory::mysql(badMysqlSettings()), _redis));
     expectError([&] { badMysql.isSessionValid(sessionId); }, ErrorCode::USER_MYSQL_ERROR);
-    SessionManager badRedis(_data, std::make_shared<UserData>(_mysqlSettings, badRedisSettings()));
+    SessionManager badRedis(
+        _data,
+        std::make_shared<UserData>(_database, biteredis::RedisFactory::create(badRedisSettings())));
     expectError([&] { badRedis.isSessionValid(sessionId); }, ErrorCode::USER_REDIS_ERROR);
 }
 

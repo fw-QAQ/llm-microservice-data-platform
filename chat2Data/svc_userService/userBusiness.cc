@@ -31,12 +31,7 @@ static constexpr std::size_t VERIFY_CODE_LENGTH = 6;  // 验证码正文是六�
 static constexpr std::int64_t VERIFY_CODE_TTL_SECONDS = 5 * 60;  // 与验证码数据层保持一致的五分钟期限。
 
 std::string hashPassword(const std::string& password) {
-    //1.校验完整密码长度及 NUL 字符
-    // 拒绝空密码、内嵌 NUL 和超过 72 字节的输入，避免底层接口静默截断。
-    if (password.empty() || password.size() > MAX_PASSWORD_BYTES || password.find('\0') != std::string::npos) {
-        throw chat2Data::Chat2DataException(chat2Data::ErrorCode::USER_INVALID_ARGUMENT);
-    }
-    //2.为本次新密码哈希生成独立随机盐
+    //1.注册入口已检查原始密码，这里为本次新密码哈希生成独立随机盐
     std::array<char, SALT_BYTES> salt{};
     try {
         // thread_local 让每个工作线程复用自己的引擎，避免并发修改同一份梅森旋转状态。
@@ -57,11 +52,11 @@ std::string hashPassword(const std::string& password) {
         // 随机源失败时报告错误，不用固定盐或时间种子继续保存密码。
         throw chat2Data::Chat2DataException(chat2Data::ErrorCode::USER_PASSWORD_HASH_ERROR);
     }
-    //3.将 16 字节原始盐编码为 bcrypt 专用 Base64，组装算法、成本及 22 字符盐的设置字符串
+    //2.将 16 字节原始盐编码为 bcrypt 专用 Base64，组装算法、成本及 22 字符盐的设置字符串
     // 显式传入字节长度以保留盐中的 NUL；专用编码不含 =，$2b$ 和成本 12 保持原有存储格式。
     const std::string setting = "$2b$" + std::to_string(BCRYPT_COST) + "$"
         + chat2Data::Utils::bcryptBase64Encode(std::string(salt.data(), salt.size()));
-    //4.计算完整 bcrypt 哈希，业务层只把这个结果交给数据层保存
+    //3.计算完整 bcrypt 哈希，业务层只把这个结果交给数据层保存
     crypt_data state{};
     // crypt_rn 使用本次独占的零初始化缓冲区，失败返回 nullptr，不共享静态工作区。
     const char* result = crypt_rn(password.c_str(), setting.c_str(), &state, sizeof(state));
@@ -76,19 +71,14 @@ std::string hashPassword(const std::string& password) {
 }
 
 bool verifyPassword(const std::string& password, const std::string& hash) {
-    //1.校验待比较密码，保持与注册时相同的输入规则
-    // 拒绝空密码、内嵌 NUL 和超过 72 字节的输入，避免底层接口静默截断。
-    if (password.empty() || password.size() > MAX_PASSWORD_BYTES || password.find('\0') != std::string::npos) {
-        throw chat2Data::Chat2DataException(chat2Data::ErrorCode::USER_INVALID_ARGUMENT);
-    }
-    //2.检查存储结果是否为当前系统生成的 bcrypt 格式
+    //1.登录入口已校验原始密码，这里检查存储结果是否为当前系统生成的 bcrypt 格式
     // 限制可接受的算法与成本，避免损坏的存储值切换算法或触发不受控的高成本计算。
     if (hash.size() != BCRYPT_HASH_BYTES || hash.compare(0, 7, "$2b$12$") != 0
         || hash.find_first_not_of("./ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789", 7)
             != std::string::npos) {
         throw chat2Data::Chat2DataException(chat2Data::ErrorCode::USER_PASSWORD_HASH_ERROR);
     }
-    //3.使用已存哈希携带的算法、成本和盐重算结果，不重新生成盐
+    //2.使用已存哈希携带的算法、成本和盐重算结果，不重新生成盐
     crypt_data state{};
     // 已保存的哈希本身携带算法、成本和盐；crypt_rn 以此设置重算本次输入密码。
     const char* result = crypt_rn(password.c_str(), hash.c_str(), &state, sizeof(state));
@@ -99,7 +89,7 @@ bool verifyPassword(const std::string& password, const std::string& hash) {
     const std::string actual(result);
     // 先保存计算结果再清理内部缓冲，比较过程只使用上面的独立字符串。
     OPENSSL_cleanse(&state, sizeof(state));
-    //4.以固定长度比较计算结果
+    //3.以固定长度比较计算结果
     // CRYPTO_memcmp 返回 0 表示相同；比较耗时不依赖第几个字节不同，减少密码校验的时间信息泄露。
     return actual.size() == hash.size() && CRYPTO_memcmp(actual.data(), hash.data(), hash.size()) == 0;
 }
@@ -177,10 +167,14 @@ std::string UserBusiness::registerUser(const std::string& nickname, const std::s
                                        const std::string& email) {
     //1.校验注册参数及昵称、邮箱唯一性
     validateEmail(email);
+    if (password.empty() || password.size() > MAX_PASSWORD_BYTES || password.find('\0') != std::string::npos) {
+        throw chat2Data::Chat2DataException(chat2Data::ErrorCode::USER_INVALID_ARGUMENT);
+    }
     if (!isNicknameUnique(nickname)) {
         throw chat2Data::Chat2DataException(chat2Data::ErrorCode::USER_NICKNAME_EXISTS);
     }
-    if (!isEmailUnique(email)) {
+    // 邮箱格式在本方法入口已检查，直接查询占用情况。
+    if (getUserByEmail(email)) {
         throw chat2Data::Chat2DataException(chat2Data::ErrorCode::USER_EMAIL_EXISTS);
     }
     //2.生成用户ID并计算密码哈希
@@ -198,8 +192,11 @@ std::string UserBusiness::registerUser(const std::string& nickname, const std::s
 }
 
 std::string UserBusiness::passwordLogin(const std::string& username, const std::string& password) {
-    //1.校验登录参数
+    //1.统一校验登录输入，后面的密码比较只处理已校验的原文和存储哈希
     if (username.empty() || username.size() > MAX_EMAIL_BYTES || hasControlCharacter(username)) {
+        throw chat2Data::Chat2DataException(chat2Data::ErrorCode::USER_INVALID_ARGUMENT);
+    }
+    if (password.empty() || password.size() > MAX_PASSWORD_BYTES || password.find('\0') != std::string::npos) {
         throw chat2Data::Chat2DataException(chat2Data::ErrorCode::USER_INVALID_ARGUMENT);
     }
     //2.优先通过昵称查询用户，未找到时通过邮箱查询
@@ -248,7 +245,6 @@ std::string UserBusiness::getVerifyCode(const std::string& email) {
     // system_clock 的纪元时间通过 duration_cast 换算成验证码记录约定的 Unix 整秒。
     codeInfo._createdAt = std::chrono::duration_cast<std::chrono::seconds>(
         std::chrono::system_clock::now().time_since_epoch()).count();
-    codeInfo._used = false;
     _verifyCodeData->saveVerifyCode(codeInfo);
     INF("{}", "验证码已生成并保存");
     //4.TODO:调用邮件子服务，将验证码发送到codeInfo._email
@@ -260,7 +256,7 @@ std::string UserBusiness::verifyCodeLogin(const std::string& email, const std::s
                                           const std::string& codeId) {
     //1.校验邮箱、验证码格式及数据层依赖
     validateEmail(email);
-    if (!_verifyCodeData || codeId.empty() || verifyCode.size() != VERIFY_CODE_LENGTH
+    if (!_verifyCodeData || verifyCode.size() != VERIFY_CODE_LENGTH
         || !std::all_of(verifyCode.begin(), verifyCode.end(), [](unsigned char digit) {
             return digit >= '0' && digit <= '9';
         })) {
@@ -283,14 +279,13 @@ std::string UserBusiness::verifyCodeLogin(const std::string& email, const std::s
     if (!user) {
         throw chat2Data::Chat2DataException(chat2Data::ErrorCode::USER_NOT_FOUND);
     }
-    //4.原子标记验证码已使用
-    // 此接口通过 Redis 原子操作标记 used，并返回是否由本次首次消费；
-    // 多个线程即使同时通过前面的校验，也只有一个能够继续创建登录会话。
+    //4.原子删除已校验的验证码
+    // Redis++ 的 del 返回实际删除数量；即使多个请求同时通过校验，也只有删除成功的请求能创建会话。
     if (!_verifyCodeData->deleteVerifyCode(codeId)) {
         throw chat2Data::Chat2DataException(chat2Data::ErrorCode::USER_VERIFY_CODE_INVALID);
     }
     //5.创建新的登录会话
-    // 验证码已消费，后续步骤失败时仍维持已使用状态，调用方需要重新获取。
+    // 验证码已删除，后续步骤失败时不恢复缓存，调用方需要重新获取。
     const auto sessionId = _sessionManager->createSession(user->_userId);
     //6.更新 MySQL 在线状态并删除用户旧缓存
     try {

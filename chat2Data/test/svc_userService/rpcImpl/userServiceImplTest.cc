@@ -39,10 +39,10 @@ class UserServiceImplTest : public DataTest {
 protected:
     void SetUp() override {
         DataTest::SetUp();
-        _users = std::make_shared<UserData>(_mysqlSettings, _redisSettings);
-        _sessions = std::make_shared<SessionData>(_mysqlSettings, _redisSettings);
+        _users = std::make_shared<UserData>(_database, _redis);
+        _sessions = std::make_shared<SessionData>(_database, _redis);
         _manager = std::make_shared<SessionManager>(_sessions, _users);
-        _codes = std::make_shared<VerifyCodeData>(_redisSettings);
+        _codes = std::make_shared<VerifyCodeData>(_redis);
         _business = std::make_shared<UserBusiness>(_manager, _users, _codes);
         _service = std::make_unique<UserServiceImpl>(_business);
     }
@@ -163,6 +163,13 @@ TEST(UserProtocolTest, PreservesAllResponseFieldsAndNumbers) {
 }
 
 TEST_F(UserServiceImplTest, RejectsEveryMissingRequiredFieldAndRunsClosureOnce) {
+    // 字段检查由下层负责；后端不可达时也应优先返回参数错误，并保持完成回调只执行一次。
+    auto unavailableRedis = biteredis::RedisFactory::create(badRedisSettings());
+    auto users = std::make_shared<UserData>(_database, unavailableRedis);
+    auto sessions = std::make_shared<SessionData>(_database, unavailableRedis);
+    auto manager = std::make_shared<SessionManager>(sessions, users);
+    auto codes = std::make_shared<VerifyCodeData>(unavailableRedis);
+    _service = std::make_unique<UserServiceImpl>(std::make_shared<UserBusiness>(manager, users, codes));
     const auto user = makeUser();
     const auto code = makeCode();
     const auto* service = _service->GetDescriptor();
@@ -194,10 +201,11 @@ TEST_F(UserServiceImplTest, RejectsEveryMissingRequiredFieldAndRunsClosureOnce) 
 }
 
 TEST_F(UserServiceImplTest, ConvertsRedisExceptionsForAllTenRpcs) {
-    auto users = std::make_shared<UserData>(_mysqlSettings, badRedisSettings());
-    auto sessions = std::make_shared<SessionData>(_mysqlSettings, badRedisSettings());
+    auto unavailableRedis = biteredis::RedisFactory::create(badRedisSettings());
+    auto users = std::make_shared<UserData>(_database, unavailableRedis);
+    auto sessions = std::make_shared<SessionData>(_database, unavailableRedis);
     auto manager = std::make_shared<SessionManager>(sessions, users);
-    auto codes = std::make_shared<VerifyCodeData>(badRedisSettings());
+    auto codes = std::make_shared<VerifyCodeData>(unavailableRedis);
     _service = std::make_unique<UserServiceImpl>(std::make_shared<UserBusiness>(manager, users, codes));
     const auto user = makeUser();
     const auto code = makeCode();
@@ -211,8 +219,9 @@ TEST_F(UserServiceImplTest, ConvertsRedisExceptionsForAllTenRpcs) {
 }
 
 TEST_F(UserServiceImplTest, ConvertsMysqlExceptionsWithoutReportingBusinessSuccess) {
-    auto users = std::make_shared<UserData>(badMysqlSettings(), _redisSettings);
-    auto sessions = std::make_shared<SessionData>(badMysqlSettings(), _redisSettings);
+    auto unavailableDatabase = biteodb::DBFactory::mysql(badMysqlSettings());
+    auto users = std::make_shared<UserData>(unavailableDatabase, _redis);
+    auto sessions = std::make_shared<SessionData>(unavailableDatabase, _redis);
     auto manager = std::make_shared<SessionManager>(sessions, users);
     _service = std::make_unique<UserServiceImpl>(std::make_shared<UserBusiness>(manager, users, _codes));
     const auto user = makeUser();
@@ -335,6 +344,7 @@ TEST_F(UserServiceImplTest, ReturnsOnlyCodeIdAndLogsInWithBoundCodeExactlyOnce) 
     invoke("VcodeLogin", loginRequest, loginResponse, ErrorCode::USER_VERIFY_CODE_INVALID);
     loginRequest.set_email(user._email);
     invoke("VcodeLogin", loginRequest, loginResponse);
+    EXPECT_EQ(_redis->exists("verifyCode:" + codeId), 0);
     ASSERT_TRUE(loginResponse.has_result());
     trackSession(loginResponse.result().session_id());
     EXPECT_EQ(_manager->getUserId(loginResponse.result().session_id()), user._userId);

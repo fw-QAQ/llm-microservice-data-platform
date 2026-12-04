@@ -11,8 +11,13 @@ namespace userService {
 // 本类分别提供 MySQL 会话记录与 Redis 缓存操作，不自动执行旁路缓存回源或状态更新。
 class SessionData {
 public:
-    /** @brief 在类内调用脚手架工厂初始化句柄。 @param mysqlConfig MySQL 配置。 @param redisConfig Redis 配置。 */
-    SessionData(const MysqlConfig& mysqlConfig, const RedisConfig& redisConfig);
+    /**
+     * @brief 保存构建器统一创建的 MySQL 和 Redis 共享句柄。
+     * @param database 非空 ODB 对象，与用户数据层共享连接池。
+     * @param redis 非空 Redis 客户端，与用户、验证码数据层共享连接池。
+     * @throws chat2Data::Chat2DataException 任一句柄为空时报 USER_INVALID_ARGUMENT。
+     */
+    SessionData(std::shared_ptr<odb::database> database, std::shared_ptr<sw::redis::Redis> redis);
 
     /**
      * @brief 仅向 MySQL 插入新会话，正常返回表示事务提交成功。
@@ -59,8 +64,8 @@ public:
 private:
     static constexpr int SESSION_CACHE_TTL_SECONDS = 3 * 24 * 60 * 60;  // 259200 秒，3 天。
 
-    std::shared_ptr<odb::database> _database;  // 类内 DBFactory 创建的 ODB MySQL 句柄。
-    std::shared_ptr<sw::redis::Redis> _redis;  // 类内 RedisFactory 创建的 Redis++ 客户端。
+    std::shared_ptr<odb::database> _database;  // 构建器注入的共享 ODB MySQL 对象及连接池。
+    std::shared_ptr<sw::redis::Redis> _redis;  // 构建器注入的共享 Redis++ 客户端及连接池。
 };
 
 }  // namespace userService

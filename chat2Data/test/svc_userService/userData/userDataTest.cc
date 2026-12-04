@@ -1,4 +1,5 @@
 #include <chrono>
+#include <memory>
 #include <sstream>
 #include <thread>
 
@@ -7,27 +8,61 @@
 #include <spdlog/sinks/ostream_sink.h>
 
 #include "testSupport.h"
+#include "sessionData.h"
 #include "userData.h"
 #include "userEntity.h"
+#include "verifyCodeData.h"
 
 namespace userService::test {
 namespace {
 
 using UserDataTest = DataTest;
 
-// 验证构造函数接收配置，在类内调用工厂校验连接参数。
-TEST_F(UserDataTest, RejectsInvalidFactoryConfigurations) {
-    auto mysql = _mysqlSettings;
-    mysql.host.clear();
-    expectError([&] { UserData data(mysql, _redisSettings); }, chat2Data::ErrorCode::USER_INVALID_ARGUMENT);
-    auto redis = _redisSettings;
-    redis.connection_pool_size = 0;
-    expectError([&] { UserData data(_mysqlSettings, redis); }, chat2Data::ErrorCode::USER_INVALID_ARGUMENT);
+// 数据类只保存外部注入的对象，空依赖属于组装错误。
+TEST_F(UserDataTest, RejectsNullInjectedDependencies) {
+    expectError([&] { UserData data(nullptr, _redis); }, chat2Data::ErrorCode::USER_INVALID_ARGUMENT);
+    expectError([&] { UserData data(_database, nullptr); }, chat2Data::ErrorCode::USER_INVALID_ARGUMENT);
+    expectError([&] { UserData data(nullptr, nullptr); }, chat2Data::ErrorCode::USER_INVALID_ARGUMENT);
+}
+
+TEST_F(UserDataTest, SharesInjectedConnectionsAcrossAllDataClassesAndRetainsTheirLifetime) {
+    auto database = biteodb::DBFactory::mysql(_mysqlSettings);
+    auto redis = biteredis::RedisFactory::create(_redisSettings);
+    std::weak_ptr<odb::database> databaseLifetime = database;
+    std::weak_ptr<sw::redis::Redis> redisLifetime = redis;
+    auto users = std::make_unique<UserData>(database, redis);
+    auto sessions = std::make_unique<SessionData>(database, redis);
+    auto codes = std::make_unique<VerifyCodeData>(redis);
+
+    // 创建方释放本地引用后，数据层仍持有同一组对象并能完成真实读写。
+    database.reset();
+    redis.reset();
+    ASSERT_FALSE(databaseLifetime.expired());
+    ASSERT_FALSE(redisLifetime.expired());
+    const auto user = makeUser();
+    const auto session = makeSession(user._userId);
+    const auto code = makeCode();
+    users->saveUser(user);
+    sessions->saveSession(session);
+    codes->saveVerifyCode(code);
+    EXPECT_TRUE(users->getUserById(user._userId));
+    EXPECT_TRUE(sessions->getSessionById(session._sessionId));
+    EXPECT_TRUE(codes->getVerifyCodeById(code._codeId));
+
+    // 用户和会话各持有 MySQL，三个数据对象共同持有 Redis，最后一个使用方释放后才销毁。
+    users.reset();
+    EXPECT_FALSE(databaseLifetime.expired());
+    EXPECT_FALSE(redisLifetime.expired());
+    sessions.reset();
+    EXPECT_TRUE(databaseLifetime.expired());
+    EXPECT_FALSE(redisLifetime.expired());
+    codes.reset();
+    EXPECT_TRUE(redisLifetime.expired());
 }
 
 // 验证 Redis 不可连接时，全部 MySQL 接口仍能正常工作且不产生缓存。
 TEST_F(UserDataTest, MysqlInterfacesWorkWithoutRedis) {
-    UserData data(_mysqlSettings, badRedisSettings());
+    UserData data(_database, biteredis::RedisFactory::create(badRedisSettings()));
     auto user = makeUser();
     user._password = "encrypted-\\-\"-result";
     user._status = UserStatus::ONLINE;
@@ -50,7 +85,7 @@ TEST_F(UserDataTest, MysqlInterfacesWorkWithoutRedis) {
 
 // 验证同一业务 ID 保存为更新，保留数据库主键，并替换全部可更新业务字段。
 TEST_F(UserDataTest, SavesExistingUserWithoutChangingDatabaseId) {
-    UserData data(_mysqlSettings, badRedisSettings());
+    UserData data(_database, biteredis::RedisFactory::create(badRedisSettings()));
     const auto original = makeUser();
     data.saveUser(original);
     const auto saved = loadUser(original._userId);
@@ -81,7 +116,7 @@ TEST_F(UserDataTest, SavesExistingUserWithoutChangingDatabaseId) {
 
 // 验证会话状态同步只更新状态，不会用调用方的旧资料覆盖数据库中更新后的用户字段。
 TEST_F(UserDataTest, StatusSynchronizationPreservesCurrentProfile) {
-    UserData data(_mysqlSettings, badRedisSettings());
+    UserData data(_database, biteredis::RedisFactory::create(badRedisSettings()));
     const auto original = makeUser();
     data.saveUser(original);
     auto updated = makeUser();
@@ -100,7 +135,7 @@ TEST_F(UserDataTest, StatusSynchronizationPreservesCurrentProfile) {
 
 // 验证用户默认离线，ONLINE 和 OFFLINE 均可在 MySQL 与三个缓存索引间正确往返。
 TEST_F(UserDataTest, OnlineAndOfflineStatusesRoundTrip) {
-    UserData data(_mysqlSettings, _redisSettings);
+    UserData data(_database, _redis);
     EXPECT_EQ(UserInfo{}._status, UserStatus::OFFLINE);
     EXPECT_EQ(chat2Data::UserEntity{}.getStatus(), UserStatus::OFFLINE);
     for (const auto status : {UserStatus::OFFLINE, UserStatus::ONLINE}) {
@@ -126,7 +161,7 @@ TEST_F(UserDataTest, OnlineAndOfflineStatusesRoundTrip) {
 
 // 验证 MySQL 查询不会读缓存，也不会修复或覆盖旧缓存。
 TEST_F(UserDataTest, MysqlReadsIgnoreCacheContents) {
-    UserData data(_mysqlSettings, _redisSettings);
+    UserData data(_database, _redis);
     const auto user = makeUser();
     data.saveUser(user);
     auto cached = user;
@@ -141,7 +176,7 @@ TEST_F(UserDataTest, MysqlReadsIgnoreCacheContents) {
 
 // 验证保存 MySQL 记录不会自动删除三个缓存键。
 TEST_F(UserDataTest, SaveDoesNotInvalidateRedis) {
-    UserData data(_mysqlSettings, _redisSettings);
+    UserData data(_database, _redis);
     auto user = makeUser();
     auto cached = user;
     cached._password = "old-cached-password";
@@ -159,7 +194,7 @@ TEST_F(UserDataTest, SaveDoesNotInvalidateRedis) {
 
 // 验证仅有缓存数据时，MySQL 查询和存在性检查仍返回不存在。
 TEST_F(UserDataTest, CacheCannotPretendToBeMysqlRecord) {
-    UserData data(_mysqlSettings, _redisSettings);
+    UserData data(_database, _redis);
     const auto user = makeUser();
     data.updateUserCache(user);
     EXPECT_FALSE(data.getUserById(user._userId));
@@ -172,7 +207,7 @@ TEST_F(UserDataTest, CacheCannotPretendToBeMysqlRecord) {
 
 // 验证 MySQL 不可连接时，三个 Redis 查询入口仍可独立读写。
 TEST_F(UserDataTest, RedisInterfacesWorkWithoutMysql) {
-    UserData data(badMysqlSettings(), _redisSettings);
+    UserData data(biteodb::DBFactory::mysql(badMysqlSettings()), _redis);
     auto user = makeUser();
     user._nickname = u8"测试" + user._nickname;
     _keys.push_back("user:nickname:" + user._nickname);
@@ -188,7 +223,7 @@ TEST_F(UserDataTest, RedisInterfacesWorkWithoutMysql) {
 
 // 验证用户缓存为规定的 Hash 和 JSON 字段，固定 3600 秒过期。
 TEST_F(UserDataTest, WritesHashFieldsWithOneHourTtl) {
-    UserData data(_mysqlSettings, _redisSettings);
+    UserData data(_database, _redis);
     const auto user = makeUser();
     data.updateUserCache(user);
     for (const auto& key : _keys) {
@@ -207,7 +242,7 @@ TEST_F(UserDataTest, WritesHashFieldsWithOneHourTtl) {
 
 // 验证唯一约束仍由 MySQL 执行，失败写入不会改变已有记录。
 TEST_F(UserDataTest, UniqueConstraintsRollbackFailedWrites) {
-    UserData data(_mysqlSettings, _redisSettings);
+    UserData data(_database, _redis);
     const auto original = makeUser();
     data.saveUser(original);
     auto byNickname = makeUser();
@@ -233,7 +268,7 @@ TEST_F(UserDataTest, UniqueConstraintsRollbackFailedWrites) {
 
 // 验证缓存损坏直接报错，不隐式查询 MySQL 或修复缓存。
 TEST_F(UserDataTest, InvalidCacheIsReportedWithoutFallback) {
-    UserData data(_mysqlSettings, _redisSettings);
+    UserData data(_database, _redis);
     const auto user = makeUser();
     data.saveUser(user);
     data.updateUserCache(user);
@@ -252,12 +287,12 @@ TEST_F(UserDataTest, InvalidCacheIsReportedWithoutFallback) {
 // 验证两个后端的故障仅由对应接口报告。
 TEST_F(UserDataTest, BackendErrorsRemainSeparated) {
     const auto user = makeUser();
-    UserData badRedis(_mysqlSettings, badRedisSettings());
+    UserData badRedis(_database, biteredis::RedisFactory::create(badRedisSettings()));
     badRedis.saveUser(user);
     EXPECT_TRUE(badRedis.getUserById(user._userId));
     expectError([&] { badRedis.getUserByIdFromCache(user._userId); }, chat2Data::ErrorCode::USER_REDIS_ERROR);
     expectError([&] { badRedis.updateUserCache(user); }, chat2Data::ErrorCode::USER_REDIS_ERROR);
-    UserData badMysql(badMysqlSettings(), _redisSettings);
+    UserData badMysql(biteodb::DBFactory::mysql(badMysqlSettings()), _redis);
     badMysql.updateUserCache(user);
     expectError([&] { badMysql.saveUser(user); }, chat2Data::ErrorCode::USER_MYSQL_ERROR);
     expectError([&] { badMysql.isNicknameExists(user._nickname); }, chat2Data::ErrorCode::USER_MYSQL_ERROR);
@@ -266,7 +301,7 @@ TEST_F(UserDataTest, BackendErrorsRemainSeparated) {
 
 // 验证缓存到期后仍保持未命中，MySQL 查询不会自动回填。
 TEST_F(UserDataTest, ExpiredCacheStaysMissingAfterMysqlRead) {
-    UserData data(_mysqlSettings, _redisSettings);
+    UserData data(_database, _redis);
     const auto user = makeUser();
     data.saveUser(user);
     data.updateUserCache(user);
@@ -279,7 +314,7 @@ TEST_F(UserDataTest, ExpiredCacheStaysMissingAfterMysqlRead) {
 
 // 验证各数据接口拒绝空用户信息和空查询值。
 TEST_F(UserDataTest, RejectsInvalidArguments) {
-    UserData data(_mysqlSettings, _redisSettings);
+    UserData data(_database, _redis);
     const auto invalid = chat2Data::ErrorCode::USER_INVALID_ARGUMENT;
     expectError([&] { data.saveUser(UserInfo{}); }, invalid);
     expectError([&] { data.updateUserCache(UserInfo{}); }, invalid);
@@ -299,7 +334,7 @@ TEST_F(UserDataTest, RejectsInvalidArguments) {
 
 // 验证查询文本仍通过 ODB 绑定，带引号的输入不会扩大查询范围。
 TEST_F(UserDataTest, QueryValuesAreBoundParameters) {
-    UserData data(_mysqlSettings, _redisSettings);
+    UserData data(_database, _redis);
     data.saveUser(makeUser());
     EXPECT_FALSE(data.getUserByNickname("' OR 1=1 --"));
     EXPECT_FALSE(data.getUserByEmail("' OR 1=1 --"));
@@ -314,7 +349,7 @@ TEST_F(UserDataTest, ErrorsUseScaffoldLogger) {
     logger->sinks().push_back(std::make_shared<spdlog::sinks::ostream_sink_mt>(output));
     logger->set_level(spdlog::level::err);
     try {
-        UserData data(_mysqlSettings, _redisSettings);
+        UserData data(_database, _redis);
         expectError([&] { data.saveUser(UserInfo{}); }, chat2Data::ErrorCode::USER_INVALID_ARGUMENT);
         logger->flush();
     } catch (...) {

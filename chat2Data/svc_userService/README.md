@@ -33,7 +33,8 @@ RPC 信道管理器仍是预留依赖，当前可不传入。
 - 密码处理继续使用已有 `hashPassword()`、`verifyPassword()`；状态同步、登录补偿及验证码原子消费保持原有边界。
 
 协议以 `proto/userService.proto` 为依据，包名为 `chat2Data.userService`，保留用户提供的 25 个消息和 10 个 RPC 方法。
-工作区同名路径链接到业务仓库中的协议文件。协议已接入 CMake 自动生成，并由 `UserServiceImpl` 实现全部 10 个 RPC；用户服务独立进程的启动与注册仍待后续模块接入。
+工作区同名路径链接到业务仓库中的协议文件。协议已接入 CMake 自动生成，
+由 `UserServiceImpl` 实现全部 10 个 RPC，并由 `UserServer` 启动独立服务进程。
 
 | 协议方法 | 当前业务对应行为 | 返回字段约定 |
 | --- | --- | --- |
@@ -55,13 +56,18 @@ RPC 信道管理器仍是预留依赖，当前可不传入。
 
 1. 调用脚手架的 `biteutil::Random::code(6)` 生成六位纯数字字符串，保留前导零。
 2. 用 `chat2Data::Utils::uuid()` 创建验证码记录 ID。
-3. 绑定目标邮箱、Unix 秒级创建时间和未使用状态，调用 `VerifyCodeData` 写入 Redis，五分钟过期。
+3. 绑定目标邮箱和 Unix 秒级创建时间，调用 `VerifyCodeData` 写入 Redis，五分钟过期。
 4. 保存成功后返回 `codeId`。此阶段只校验邮箱格式，生成过程不依赖 MySQL 查询。
 
 `verifyCodeLogin(email, verifyCode, codeId)` 校验邮箱绑定、六位数字正文及五分钟有效期，
-查询已注册用户，再调用数据层的原子消费接口。只有首次成功标记已使用的请求能够创建会话，
-其余并发请求和重复请求会收到 `USER_VERIFY_CODE_INVALID`。
-验证码不匹配或用户不存在时保持未使用；消费后若会话后端操作失败，需要重新获取验证码。
+查询已注册用户，再调用数据层的 `deleteVerifyCode()`，通过 Redis++ 的 `del()` 原子删除缓存。
+只有实际删除成功的请求能够创建会话，其余并发请求和重复请求会收到 `USER_VERIFY_CODE_INVALID`。
+验证码不匹配或用户不存在时保留原缓存；删除后若会话后端操作失败，不恢复缓存，需要重新获取验证码。
+
+验证码记录只保存 `codeId`、`code`、`email`、`createdAt` 四个 JSON 字段，业务结构和缓存均不再保存
+`used`。删除接口不解析缓存内容，因此也能清理格式损坏或值类型错误的验证码键。
+是否允许登录仍由业务层先校验；并发请求依靠 `del()` 的返回数量判断哪个请求成功消费。
+获取验证码始终生成新的 UUID，不复用已消费的 ID；数据层只拒绝覆盖仍存在的键。
 成功后复用现有会话管理及多设备在线状态维护逻辑，返回新会话 ID。
 
 脚手架新增 `Random::code(std::size_t length)` 数字码重载，使用函数局部的随机设备、种子序列和引擎，
@@ -124,7 +130,7 @@ ctest --test-dir build --output-on-failure \
 
 密码处理已并入 `userBusiness.cc` 的匿名命名空间，密码相关测试通过注册、登录接口验证。
 验证码相关用例覆盖生成记录、数字格式、Redis TTL、错误参数、依赖故障、前导零、
-邮箱/正文绑定、缺失/过期/已用状态、消费后失败，以及并发生成和并发登录。
+邮箱/正文绑定、缺失/过期/消费删除、消费后失败，以及并发生成和并发登录。
 验证码生成/登录阶段的构建与验证结果记录在 `build/verifyCodeBusinessVerification.json`，
 测试日志位于 `build/verifyCodeBusinessTests.log`。
 
@@ -144,8 +150,10 @@ ctest --test-dir build --output-on-failure \
 
 `UserServiceImpl` 位于 `userService` 命名空间，继承协议生成的
 `chat2Data::userService::UserService`，构造时接收外部创建的 `std::shared_ptr<UserBusiness>`。
-全部 RPC 按“ClosureGuard → 请求解析与必填校验 → 业务调用 → 响应封装 → 异常处理”展开，
-完成回调在正常返回、提前返回和异常转换后均只执行一次。详细字段格式继续由业务层校验。
+全部 RPC 按“ClosureGuard → 请求解析 → 业务调用 → 响应封装 → 异常处理”展开，
+完成回调在正常返回、提前返回和异常转换后均只执行一次。
+字段合法性复用业务层及其数据接口的检查，RPC 层不再重复检查空字段。
+注册和密码登录在业务入口统一检查原始密码，内部哈希计算、比较函数只处理已校验的输入。
 
 - 每次调用清空旧响应并回显 `request_id`；允许空请求 ID，不改变业务字段约束。
 - 缺少必填业务字段返回 `USER_INVALID_ARGUMENT`。`GetUserInfo.user_id` 可省略，传入时由业务层校验归属。
@@ -173,3 +181,161 @@ ctest --test-dir build --output-on-failure \
 真实 BRPC 测试从 `server.options()` 复制配置，沿用服务器持有的消息工厂，
 避免当前旧版库在默认配置被覆盖时丢失工厂指针；不关闭或屏蔽内存检查。
 验证结果记录在 `build/userRpcVerification.json`，构建及测试日志位于同目录 `userRpc*.log`。
+
+## 用户 RPC 服务器与构建器
+
+`UserServer` 只保存 `_serviceImpl`、`_server` 和 `_serviceWatcher` 三个成员。
+`userServerBuilder.h/.cc` 按“信道管理 → 业务依赖 → RPC 接口 → RPC 工厂 → 服务发现 → 注册 → 服务器 → 返回”
+顺序构建，直接使用 `biterpc::RpcServerFactory::create()` 返回的 `std::shared_ptr<brpc::Server>`。
+`RegisterCenterConfig` 仅定义在构建器头文件中，服务器不保存端口或注册配置。
+
+构建器分别提供 `setMysqlConfig`、`setRedisConfig`、`setPort`、`setRegisterCenterConfig`、
+`setEtcdAddr` 和 `setWatchServices`。setter 只保存配置。
+`build()` 检查本服务的监听、注册和发现配置；MySQL、Redis 配置分别交给脚手架工厂检查，
+`main` 和 Builder 不再复制这些条件。对外地址端口使用普通循环逐位解析。
+私有的 `UserServer` 构造函数只接收 Builder 已构建成功的组件，不再重复检查监听状态。
+`build()` 在主线程完成服务发现与注册后返回已监听的服务器。
+服务发现复用 `SvcWatcher`、`SvcChannels`，回调持有信道管理器，不捕获构建器的 `this`。
+注册和续租复用脚手架的 `SvcProvider`，不修改脚手架，也不另外实现租约客户端或超时流程。
+Etcd 按部署约定在用户服务启动前准备好。
+
+`UserServer::start()` 直接调用 `brpc::Server::RunUntilAskedToQuit()`，等待控制台 Ctrl+C 或 SIGTERM，
+由 brpc 停止监听并等待在途请求完成。生命周期由主线程管理，不再提供 `stop()`、`isRunning()`，
+也不添加生命周期互斥锁或额外的服务发现初始化线程。析构时确保 RPC 请求结束后再停止监控。
+
+每个服务实例使用独立构建器。**构建器持有 `SvcProvider`，必须保持存活到服务退出**。
+`main` 在服务器前声明构建器，退出时先析构服务器，再释放构建器中的 Provider、停止续租；
+节点随脚手架当前的 3 秒租约到期自动移除。不同实例使用独立构建器和注册租约。
+
+当前脚手架工厂内部使用 `SERVER_OWNS_SERVICE`，要求接口对象使用 `new` 创建。
+构建器将接口交给工厂后，用 shared_ptr 的别名构造为 `_serviceImpl` 共享 RPC 服务器的控制块，
+接口由 RPC 最终释放，避免示例中 make_shared 与工厂同时接管同一接口所造成的重复释放。
+`UserServer::_server` 同样使用 shared_ptr 承接工厂结果，服务器仍只保存三个成员。
+
+工厂采用其默认 RPC 配置，包括内置调试服务；`main` 将 MySQL/Redis 密码复制到连接配置后，
+清空对应 gflags 当前值和运行时默认值，避免 `/flags` 返回密码；连接配置保留已复制的认证信息。
+
+Builder 统一调用一次 `DBFactory::mysql()` 和一次 `RedisFactory::create()`，
+`UserData(mysql, redis)`、`SessionData(mysql, redis)` 和 `VerifyCodeData(redis)` 接收共享句柄。
+用户与会话共用同一个 ODB 对象及连接池，三个数据类共用同一个 Redis 客户端及连接池。
+数据类不再接收连接配置或在内部创建句柄；构造时拒绝空依赖，操作时沿用原有后端错误码。
+shared_ptr 保证创建方的局部引用释放后，句柄仍存活到最后一个数据对象释放它们。
+`SessionManager` 和 `UserBusiness` 继续按本项目当前的依赖参数顺序构造。
+
+MySQL、Redis 客户端沿用现有数据层的延迟连接行为；服务器启动成功表示 RPC、注册和发现已就绪，
+不表示数据库认证、表结构和缓存连接均已验证。实际后端故障仍按原有业务错误码返回。
+通知服务仅完成发现和信道维护，原有验证码邮件发送 TODO 保持原有待接入状态。
+
+### 构建与启动
+
+从 `chat2Data` 目录使用现有构建：
+
+```bash
+cmake -S . -B build
+cmake --build build --target user_service -j 2
+```
+
+也可从用户服务目录作为 CMake 入口构建，仍复用根项目的 Proto、ODB 和公共代码：
+
+```bash
+cmake -S svc_userService -B build/userServiceStandalone -DBUILD_TESTING=OFF
+cmake --build build/userServiceStandalone --target user_service -j 2
+```
+
+根构建按真实 CMake 文件位置查找相邻的 `../../cpp-microservice-scaffold/install-release`，
+上述两个入口及工作区符号链接入口均可使用。脚手架安装在其他目录时，配置命令增加
+`-DCMAKE_PREFIX_PATH=/实际安装前缀`，或
+`-Dbite_scaffold_DIR=/实际安装前缀/lib/cmake/bite_scaffold`。
+
+根构建输出 `build/svc_userService/userService`；独立入口输出
+`build/userServiceStandalone/chat2Data/svc_userService/userService`。
+首次运行前应已按既有 `data/sql` 初始化 MySQL 表，并配置实际数据库密码和 Redis 密码。
+通过环境变量 `FLAGS_mysql_password`、`FLAGS_redis_password` 提供密码后，可运行：
+
+```bash
+./build/svc_userService/userService \
+    --mysql_host=192.168.88.128 --mysql_port=3306 --mysql_user=root --mysql_database=chat2Data \
+    --redis_host=192.168.88.128 --redis_port=6379 --redis_db=0 \
+    --fromenv=mysql_password,redis_password \
+    --user_port=9001 --user_service=userService --user_addr=127.0.0.1:9001 \
+    --registry_addr=http://dev-etcd:2379 --etcd_addr=http://dev-etcd:2379 \
+    --notify_service=notifyService --log_level=2
+```
+
+`user_addr` 是向调用方公布的可达地址，部署到其他容器或主机时应改为实际地址；
+`user_service` 应与网关的用户服务名称一致。注册中心与发现地址分别由 `registry_addr`、`etcd_addr` 设置。
+其他配置包括 `mysql_charset`，以及 `log_async`、`log_level`、`log_format`、`log_path`。
+按当前 main 的精简配置，两种连接池容量和 Redis ACL 用户使用脚手架配置结构体的默认值。
+端口范围为 1~65535，Redis 库索引非负，日志级别为 0~6。
+主程序通过 brpc 等待 `SIGINT`/`SIGTERM`，请求结束后返回 0；构建失败返回非零。
+注册续租故障沿用脚手架自身的日志处理，主程序不再轮询运行状态。
+
+日志初始化统一由 main 完成：解析日志参数后调用一次 `bitelog_init()`，成功后才配置并构建组件。
+日志参数或初始化失败时直接写 stderr 并返回失败；日志已就绪后的构建、运行错误使用 `ERR`。
+用户服务和网关组件不再重复检查 `g_logger` 或调用日志初始化；测试入口负责自己的日志准备。
+
+
+### 服务器验证
+
+新增测试位于 `test/svc_userService/rpcServer/userServerTest.cc`，使用既有数据库环境变量，
+Etcd 默认地址为 `http://dev-etcd:2379`，可通过 `ETCD_TEST_ENDPOINT` 指定测试集群。
+
+```bash
+cmake --build build --target chat2_data_user_server_test -j 2
+ctest --test-dir build -R '^chat2_data_user_server_test$' --output-on-failure
+```
+
+ASan 构建的服务器集成测试使用 brpc 的 `usercode_in_pthread` 模式执行业务代码，
+保留 ASan/UBSan 检查；当前依赖组合在默认 bthread 模式的异常路径上出现过 ASan 栈报告。
+普通构建的主程序继续使用框架默认模式，Debug 主程序可通过 `--usercode_in_pthread=true` 使用同一测试模式。
+
+6 个用例覆盖配置错误、端口冲突及重试、构建器持有续租期间的真实 RPC 流程、
+超过初始 TTL 后的续租、析构清理和多实例租约隔离。
+每个用例使用唯一数据库记录及服务前缀，只清理自己的数据；新增测试二进制不纳入 Git。
+
+初始化线程调整前的验证中，原有 7 组测试的 118 个用例通过，8 个服务器功能用例的断言通过。
+根目录和独立入口构建成功，普通构建的独立主进程通过真实 RPC、SIGINT/SIGTERM 退出、节点注销、
+内置 `/flags` 关闭及非法参数退出码验证。
+现有 ASan/UBSan 构建的服务器测试仍被 LeakSanitizer 报告 brpc 线程局部存储池和 gRPC 内部对象保留，
+因此服务器测试进程返回失败，不能视为内存检查通过；未修改依赖、关闭检测或增加屏蔽规则。
+最终无响应注册中心用例加入后，整组报告 34,686 字节、122 次分配仍未释放，堆栈位于上述依赖中。
+日志为 `build/rpcServerFinalTests.log`、`build/rpcServerFinalServerTests.log` 和 `build/rpcServerMainTests.log`，
+汇总结果为 `build/rpcServerVerification.json`。
+
+服务发现改为主线程同步初始化后，用户服务和测试目标、独立入口构建均成功，
+现有 7 个服务器功能用例的断言通过；独立主进程的 RPC、信号退出和节点注销验证通过。
+LSan 仍报告 brpc/gRPC 依赖内部对象保留，共 34,510 字节、120 次分配，测试进程仍返回失败。
+本次记录为 `build/rpcServerSynchronousVerification.json`，构建、测试和进程日志为同目录下的
+`rpcServerSynchronous*.log`。
+
+服务器简化为三个成员后，根目录与独立入口构建成功，6 个功能用例的断言通过。
+独立主进程通过真实 RPC、Ctrl+C/SIGTERM 退出、租约到期下线以及非法参数退出码验证；
+SIGTERM 使用 brpc 自带的 `graceful_quit_on_sigterm` 开关，主程序不另写信号处理函数。
+当前 LSan 仍报告 brpc 内部保留 440 字节、5 次分配，服务器测试进程因此返回失败。
+本次记录为 `build/rpcServerBuilderOwnershipVerification.json`，对应日志为
+`build/rpcServerBuilderOwnership*.log`；未修改脚手架或增加内存检查屏蔽。
+
+接入 RPC 工厂并改为共享数据句柄后，完整项目构建与独立服务构建成功。
+7 组回归测试共 119 个用例通过，包括新增的跨三个数据类共享句柄及释放顺序验证；
+6 个服务器用例的功能断言通过。实际进程通过 RPC、SIGINT/SIGTERM 退出、租约到期下线、
+密码 flag 清空和非法参数退出码验证。服务器测试仍因工厂/brpc 内部的 LSan 报告返回失败，
+当前为 480 字节、10 次分配；未修改脚手架或屏蔽检测。
+本次记录为 `build/rpcServerSharedHandlesVerification.json`，日志为 `build/rpcServerSharedHandles*.log`。
+
+日志初始化统一到入口后，完整项目和用户服务独立构建成功，10 项进程检查通过，覆盖同步/异步日志、
+日志路径无效、日志级别无效、业务参数无效、RPC、SIGINT/SIGTERM 退出以及租约到期下线。
+用户服务与网关组件共 14 个用例的功能断言通过；测试进程仍因既有依赖的 LSan 报告返回失败，
+分别为网关 23,268 字节、95 次分配，用户服务器 480 字节、10 次分配。
+记录为 `build/mainLogInitializationVerification.json`，构建、组件测试与进程测试日志为
+`build/mainLogInitialization*.log`。
+
+
+## 验证码删除方式调整（2026-12-04）
+
+`deleteVerifyCode()` 直接调用 Redis++ 的 `del()` 删除完整记录，删除数量为 1 时返回 true，
+键不存在、过期或已被其他请求删除时返回 false；不读取或重写缓存来标记使用状态。
+结构体及缓存 JSON 已移除 `used`。登录在邮箱、正文、有效期和用户校验通过后再删除，
+只有删除成功才能创建会话；后续失败不恢复已删除的验证码。
+
+完整项目构建通过，相关 7 个测试程序共 118 个用例通过，沿用 ASan/UBSan 检查。
+验证记录位于 `build/verifyCodeDeletionVerification.json`，构建与测试日志见同目录 `verifyCodeDeletion*.log`。

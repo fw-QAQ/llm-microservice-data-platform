@@ -1,5 +1,6 @@
 #include <iterator>
 #include <stdexcept>
+#include <utility>
 #include <unordered_map>
 #include <vector>
 
@@ -22,21 +23,12 @@ namespace userService {
 using chat2Data::SessionEntity;
 using chat2Data::UserEntity;
 
-UserData::UserData(const MysqlConfig& mysqlConfig, const RedisConfig& redisConfig) {
-    try {
-        //1.使用脚手架工厂创建 MySQL 句柄和连接池。
-        _database = biteodb::DBFactory::mysql(mysqlConfig);
-        //2.使用脚手架工厂创建 Redis 客户端和连接池。
-        _redis = biteredis::RedisFactory::create(redisConfig);
-    } catch (const std::invalid_argument&) {
-        ERR("{}", "用户数据连接配置无效");
+UserData::UserData(std::shared_ptr<odb::database> database, std::shared_ptr<sw::redis::Redis> redis)
+    : _database(std::move(database)), _redis(std::move(redis)) {
+    //1.保存构建器注入的共享句柄，数据对象的存活时间覆盖各自的数据库与缓存操作
+    if (!_database || !_redis) {
+        ERR("{}", "用户数据 MySQL 和 Redis 句柄不能为空");
         throw chat2Data::Chat2DataException(chat2Data::ErrorCode::USER_INVALID_ARGUMENT);
-    } catch (const odb::exception&) {
-        ERR("{}", "初始化用户 MySQL 句柄失败");
-        throw chat2Data::Chat2DataException(chat2Data::ErrorCode::USER_MYSQL_ERROR);
-    } catch (const sw::redis::Error&) {
-        ERR("{}", "初始化用户 Redis 句柄失败");
-        throw chat2Data::Chat2DataException(chat2Data::ErrorCode::USER_REDIS_ERROR);
     }
 }
 
