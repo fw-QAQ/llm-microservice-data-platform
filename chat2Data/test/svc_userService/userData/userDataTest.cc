@@ -266,18 +266,21 @@ TEST_F(UserDataTest, UniqueConstraintsRollbackFailedWrites) {
     EXPECT_EQ(loadUser(other._userId)->getNickname(), other._nickname);
 }
 
-// 验证缓存损坏直接报错，不隐式查询 MySQL 或修复缓存。
-TEST_F(UserDataTest, InvalidCacheIsReportedWithoutFallback) {
+// 反序列化失败和 Redis 命令错误继续上报，读取不会隐式修复缓存。
+TEST_F(UserDataTest, JsonParseAndRedisFailuresAreReportedWithoutFallback) {
     UserData data(_database, _redis);
     const auto user = makeUser();
     data.saveUser(user);
     data.updateUserCache(user);
-    _redis->hset("user:" + user._userId, "status", "\"bad-type\"");
+    _redis->hset("user:" + user._userId, "status", "invalid json");
     expectError([&] { data.getUserByIdFromCache(user._userId); }, chat2Data::ErrorCode::USER_CACHE_FORMAT_ERROR);
     EXPECT_TRUE(data.getUserById(user._userId));
     expectError([&] { data.getUserByIdFromCache(user._userId); }, chat2Data::ErrorCode::USER_CACHE_FORMAT_ERROR);
-    _redis->hset("user:" + user._userId, "status", "2");
-    expectError([&] { data.getUserByIdFromCache(user._userId); }, chat2Data::ErrorCode::USER_CACHE_FORMAT_ERROR);
+    _redis->hset("user:nickname:" + user._nickname, "password", "invalid json");
+    expectError([&] { data.getUserByNicknameFromCache(user._nickname); },
+                chat2Data::ErrorCode::USER_CACHE_FORMAT_ERROR);
+    _redis->hset("user:email:" + user._email, "password", "invalid json");
+    expectError([&] { data.getUserByEmailFromCache(user._email); }, chat2Data::ErrorCode::USER_CACHE_FORMAT_ERROR);
     _redis->set("user:" + user._userId, "wrong type");
     expectError([&] { data.getUserByIdFromCache(user._userId); }, chat2Data::ErrorCode::USER_REDIS_ERROR);
     EXPECT_TRUE(data.getUserById(user._userId));
@@ -312,25 +315,7 @@ TEST_F(UserDataTest, ExpiredCacheStaysMissingAfterMysqlRead) {
     EXPECT_FALSE(data.getUserByIdFromCache(user._userId));
 }
 
-// 验证各数据接口拒绝空用户信息和空查询值。
-TEST_F(UserDataTest, RejectsInvalidArguments) {
-    UserData data(_database, _redis);
-    const auto invalid = chat2Data::ErrorCode::USER_INVALID_ARGUMENT;
-    expectError([&] { data.saveUser(UserInfo{}); }, invalid);
-    expectError([&] { data.updateUserCache(UserInfo{}); }, invalid);
-    auto invalidStatus = makeUser();
-    invalidStatus._status = static_cast<UserStatus>(2);
-    expectError([&] { data.saveUser(invalidStatus); }, invalid);
-    expectError([&] { data.updateUserCache(invalidStatus); }, invalid);
-    expectError([&] { data.getUserById(""); }, invalid);
-    expectError([&] { data.getUserByNickname(""); }, invalid);
-    expectError([&] { data.getUserByEmail(""); }, invalid);
-    expectError([&] { data.getUserByIdFromCache(""); }, invalid);
-    expectError([&] { data.getUserByNicknameFromCache(""); }, invalid);
-    expectError([&] { data.getUserByEmailFromCache(""); }, invalid);
-    expectError([&] { data.isNicknameExists(""); }, invalid);
-    expectError([&] { data.isEmailExists(""); }, invalid);
-}
+
 
 // 验证查询文本仍通过 ODB 绑定，带引号的输入不会扩大查询范围。
 TEST_F(UserDataTest, QueryValuesAreBoundParameters) {
@@ -349,8 +334,9 @@ TEST_F(UserDataTest, ErrorsUseScaffoldLogger) {
     logger->sinks().push_back(std::make_shared<spdlog::sinks::ostream_sink_mt>(output));
     logger->set_level(spdlog::level::err);
     try {
-        UserData data(_database, _redis);
-        expectError([&] { data.saveUser(UserInfo{}); }, chat2Data::ErrorCode::USER_INVALID_ARGUMENT);
+        UserData data(_database, biteredis::RedisFactory::create(badRedisSettings()));
+        expectError([&] { data.getUserByIdFromCache("logger-test-user"); },
+                    chat2Data::ErrorCode::USER_REDIS_ERROR);
         logger->flush();
     } catch (...) {
         logger->sinks() = sinks;
@@ -359,7 +345,7 @@ TEST_F(UserDataTest, ErrorsUseScaffoldLogger) {
     }
     logger->sinks() = sinks;
     logger->set_level(level);
-    EXPECT_NE(output.str().find(u8"用户必填字段不能为空"), std::string::npos);
+    EXPECT_NE(output.str().find("读取用户缓存失败"), std::string::npos);
 }
 
 }  // namespace

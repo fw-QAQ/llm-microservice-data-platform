@@ -23,9 +23,12 @@ class GatewayServer;
 
 /**
  * @brief 定义网关 HTTP 接口，并在服务器监听前集中完成路由绑定。
- * @details 当前实现健康检查；其余业务方法仅提供协议入口，统一返回 HTTP 501 文本响应。
- *          业务方法注释记录 API.md 约定，后续接入业务时再实现对应请求与响应处理。
- *          HTTP 状态码与业务 errorCode 独立，当前占位响应不生成或推导业务错误码。
+ * @details 实现健康检查及九个用户 HTTP 接口；其他子服务仍返回 HTTP 501 文本占位响应。
+ *          用户接口仅校验 HTTP 字段结构，格式与长度由用户业务层校验；RPC 超时为 5000 毫秒且不重试。
+ *          JSON 解析错误返回 HTTP 400、节点或通信故障返回 503、无效后端响应返回 500。
+ *          HTTP 状态与 errorCode 独立设置，用户 RPC 业务失败使用 HTTP 200 并原样返回其错误码与描述。
+ *          鉴权无效使用 HTTP 401 和 USER_SESSION_INVALID，不向客户端暴露密码或验证码正文。
+ *          最小错误响应也无法序列化时抛出 std::runtime_error，由 httplib 返回 HTTP 500。
  */
 class GatewayServiceImpl {
 public:
@@ -33,13 +36,15 @@ public:
      * @brief 保存信道管理器和服务发现对象，并确定网关静态资源的绝对目录。
      * @param serviceChannels 非空信道管理器，供后续接口获取后端 RPC Channel。
      * @param serviceWatcher 非空服务发现对象，供构建器启动监控并维护信道管理器中的节点。
-     * @throws std::logic_error 调用前尚未初始化 bitelog 日志系统。
-     * @throws std::invalid_argument 信道管理器或服务发现对象为空。
+     * @param userServiceName 用户服务在信道管理器中的名称，构建器传入服务发现配置中的用户服务名。
+     * @note 主函数须在构建组件前完成日志初始化。
+     * @throws std::invalid_argument 组件为空，或用户服务名称为空、包含路径分隔符。
      * @details 静态目录使用可执行文件所在目录下的 www，无法解析完整路径时回退到 /www。
      *          此处只持有服务发现对象，不连接 Etcd，也不启动监控线程。
      */
     GatewayServiceImpl(std::shared_ptr<biterpc::SvcChannels> serviceChannels,
-                       std::shared_ptr<bitesvc::SvcWatcher> serviceWatcher);
+                       std::shared_ptr<bitesvc::SvcWatcher> serviceWatcher,
+                       const std::string& userServiceName = "userService");
 
     // 路由回调保存 this 指针，禁止复制或移动接口对象，避免回调指向旧地址。
     GatewayServiceImpl(const GatewayServiceImpl&) = delete;
@@ -79,74 +84,75 @@ private:
     /**
      * @brief 检测用户昵称是否唯一：POST /api/user/valid/nickname。
      * @param request JSON：requestId、nickname。
-     * @param response 当前阶段为 HTTP 501 文本占位响应。
+     * @param response JSON 公共字段及约定结果；错误语义见类注释。
      * @details JSON：requestId、errorCode、errorMsg。
      */
-    void validNickname(const httplib::Request& request, httplib::Response& response) const;
+    void handleValidNickname(const httplib::Request& request, httplib::Response& response) const;
 
     /**
      * @brief 检测用户邮箱是否唯一：POST /api/user/valid/email。
      * @param request JSON：requestId、email。
-     * @param response 当前阶段为 HTTP 501 文本占位响应。
+     * @param response JSON 公共字段及约定结果；错误语义见类注释。
      * @details JSON：requestId、errorCode、errorMsg。
      */
-    void validEmail(const httplib::Request& request, httplib::Response& response) const;
+    void handleValidEmail(const httplib::Request& request, httplib::Response& response) const;
 
     /**
      * @brief 用户注册：POST /api/user/register。
      * @param request JSON：requestId、nickname、password、email。
-     * @param response 当前阶段为 HTTP 501 文本占位响应。
+     * @param response JSON 公共字段及约定结果；错误语义见类注释。
      * @details JSON：requestId、errorCode、errorMsg。
      */
-    void registerUser(const httplib::Request& request, httplib::Response& response) const;
+    void handleUserRegister(const httplib::Request& request, httplib::Response& response) const;
 
     /**
      * @brief 昵称或邮箱与密码登录：POST /api/user/passwd/login。
      * @param request JSON：requestId、username、password。
-     * @param response 当前阶段为 HTTP 501 文本占位响应。
+     * @param response JSON 公共字段及约定结果；错误语义见类注释。
      * @details JSON：公共响应字段及 result.sessionId。
      */
-    void passwordLogin(const httplib::Request& request, httplib::Response& response) const;
+    void handlePasswordLogin(const httplib::Request& request, httplib::Response& response) const;
 
     /**
      * @brief 获取邮箱验证码：POST /api/user/code。
      * @param request JSON：requestId、email。
-     * @param response 当前阶段为 HTTP 501 文本占位响应。
+     * @param response JSON 公共字段及约定结果；错误语义见类注释。
      * @details JSON：公共响应字段及 result.codeId。
      */
-    void getVerifyCode(const httplib::Request& request, httplib::Response& response) const;
+    void handleGetVerifyCode(const httplib::Request& request, httplib::Response& response) const;
 
     /**
      * @brief 邮箱验证码登录：POST /api/user/vcode/login。
      * @param request JSON：requestId、email、verifyCode、codeId。
-     * @param response 当前阶段为 HTTP 501 文本占位响应。
+     * @param response JSON 公共字段及约定结果；错误语义见类注释。
      * @details JSON：公共响应字段及 result.sessionId。
      */
-    void verifyCodeLogin(const httplib::Request& request, httplib::Response& response) const;
+    void handleVerifyCodeLogin(const httplib::Request& request, httplib::Response& response) const;
 
     /**
      * @brief 用户会话登录：POST /api/user/session/login。
      * @param request JSON：requestId、sessionId。
-     * @param response 当前阶段为 HTTP 501 文本占位响应。
+     * @param response JSON 公共字段及约定结果；错误语义见类注释。
      * @details JSON：requestId、errorCode、errorMsg。
      */
-    void sessionLogin(const httplib::Request& request, httplib::Response& response) const;
+    void handleSessionLogin(const httplib::Request& request, httplib::Response& response) const;
 
     /**
      * @brief 退出登录：POST /api/user/logout。
      * @param request JSON：requestId、sessionId。
-     * @param response 当前阶段为 HTTP 501 文本占位响应。
-     * @details JSON：requestId、errorCode、errorMsg。
+     * @param response JSON 公共字段及约定结果；错误语义见类注释。
+     * @details 先调用 IsSessionValid 鉴权，成功后才调用 Logout；鉴权失败立即返回。
      */
-    void logout(const httplib::Request& request, httplib::Response& response) const;
+    void handleLogout(const httplib::Request& request, httplib::Response& response) const;
 
     /**
      * @brief 获取用户信息：POST /api/user/info。
      * @param request 查询参数：requestId、sessionId、userId；按文档使用 POST。
-     * @param response 当前阶段为 HTTP 501 文本占位响应。
+     * @param response JSON 公共字段及约定结果；错误语义见类注释。
      * @details JSON：公共响应字段及 result.userInfo{userId,nickname,email}。
+     *          先调用 IsSessionValid 鉴权，将查询中的 userId 传给用户服务，由业务层检查资料访问权限。
      */
-    void getUserInfo(const httplib::Request& request, httplib::Response& response) const;
+    void handleGetUserInfo(const httplib::Request& request, httplib::Response& response) const;
 
     /**
      * @brief 上传文件元信息：POST /api/file/upload/info。
@@ -310,6 +316,7 @@ private:
 
     std::shared_ptr<biterpc::SvcChannels> _serviceChannels;  // 保存后端服务节点，供接口通过 getNode() 获取 RPC 信道。
     std::shared_ptr<bitesvc::SvcWatcher> _serviceWatcher;  // 持有服务发现对象，使其生命周期覆盖接口回调的使用期间。
+    std::string _userServiceName;  // 用户 RPC 服务名称，与 main 的 user_service 配置保持一致。
     std::string _exePath;  // 静态资源绝对目录：可执行文件同级的 www；路径解析失败时使用 /www。
 };
 

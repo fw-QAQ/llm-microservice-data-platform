@@ -32,7 +32,7 @@ public:
      * @brief 保存监听地址和端口，组件由 Builder 在启动前注入。
      * @param address 非空监听地址。
      * @param port 监听端口，范围 0~65535；0 表示系统分配临时端口。
-     * @throws std::logic_error bitelog 尚未初始化。
+     * @note 主函数须在构建组件前完成日志初始化。
      * @throws std::invalid_argument 地址为空或端口越界。
      */
     GatewayServer(const std::string& address, int port);
@@ -44,7 +44,7 @@ public:
     GatewayServer& operator=(const GatewayServer&) = delete;
 
     /**
-     * @brief 启动服务发现及后台 HTTP 监听；已经运行时直接返回。
+     * @brief 启动服务发现及后台 HTTP 监听；已经运行时直接返回，不重复打印运行状态。
      * @return 启动成功或已经运行返回 true，组件启动或监听失败返回 false。
      * @throws std::logic_error 尚未注入组件或尚未绑定路由。
      * @throws std::system_error 创建线程或同步操作失败。
@@ -55,14 +55,15 @@ public:
      * @brief 停止 HTTP 并等待已有请求结束，再停止服务发现并回收初始化线程；支持重复调用。
      * @details 由控制线程调用，不能在请求处理或服务发现回调中等待自身；返回后本轮线程已回收。
      *          停止后 start 会创建新的服务发现和信道管理器；在途回调的执行时间不受 RPC 超时限制。
+     *          已完整停止时直接返回，不重复打印停止状态。
      * @throws std::system_error 同步操作失败。
      */
     void stop();
 
-    /** @brief 查询 HTTP 是否正在监听；未注入服务器时返回 false。 */
+    /** @brief 查询 HTTP 是否正在监听，不输出日志；未注入服务器时返回 false。 */
     bool isRunning() const;
 
-    /** @brief 返回最近一次成功启动使用的端口；首次启动前返回 0。 */
+    /** @brief 返回最近一次成功启动使用的端口，不输出日志；首次启动前返回 0。 */
     int getPort() const;
 
     /**
@@ -145,11 +146,13 @@ public:
      * @brief 在首次成功构建前配置服务发现。
      * @param etcdAddress 非空 Etcd 地址。
      * @param serviceNames 非空服务列表；名称不能重复、为空或包含路径分隔符。
+     * @param userServiceName 用户 RPC 使用的服务名，默认 userService；应与列表中的用户服务名一致。
      * @return 当前构建器，支持链式配置。
      * @throws std::invalid_argument 配置不合法。
      * @throws std::logic_error 已经成功构建服务器。
      */
-    GatewayServerBuilder& setServiceDiscovery(std::string etcdAddress, std::vector<std::string> serviceNames);
+    GatewayServerBuilder& setServiceDiscovery(std::string etcdAddress, std::vector<std::string> serviceNames,
+                                              std::string userServiceName = "userService");
 
     /**
      * @brief 分步构建服务发现、HTTP 和接口实例，绑定路由并启动服务器。
@@ -164,6 +167,7 @@ private:
     int _port;  // 待构建网关的 HTTP 监听端口。
     std::string _etcdAddress;  // 服务发现使用的 Etcd 地址。
     std::vector<std::string> _serviceNames;  // 允许维护节点的服务名称集合。
+    std::string _userServiceName;  // 用户接口获取 RPC 信道使用的名称，随配置传入接口对象。
     std::shared_ptr<biterpc::SvcChannels> _serviceChannels;  // 构建期间保存信道管理器，成功后交由服务器组件持有。
     std::shared_ptr<bitesvc::SvcWatcher> _serviceWatcher;  // 构建期间保存监控对象，成功后交由服务器组件持有。
     std::shared_ptr<GatewayServer> _server;  // 保存成功构建的服务器，重复 build 时复用。

@@ -39,3 +39,4 @@ compile_commands.json
 
 # 网关生命周期测试可执行文件。
 /chat2Data/test/svc_gatewayService/gatewayServerTest
+/chat2Data/test/svc_gatewayService/userService/gatewayUserServiceTest

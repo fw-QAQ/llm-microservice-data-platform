@@ -11,6 +11,7 @@ class SessionData;
 class UserData;
 struct SessionInfo;
 
+// 会话业务参数由 UserBusiness 入口校验，本类负责会话持久化与缓存编排。
 class SessionManager {
 public:
     /**
@@ -27,7 +28,7 @@ public:
      * @brief 按旁路缓存策略获取会话及用户信息，检测用户是否处于在线状态。
      * @param sessionId 会话 ID。
      * @return 会话和用户均存在且用户为 ONLINE 时返回 true，其余正常查询结果返回 false。
-     * @throws chat2Data::Chat2DataException 参数无效、缓存格式损坏或后端操作失败。
+     * @throws chat2Data::Chat2DataException JSON 解析失败或后端操作失败。
      */
     bool isSessionValid(const std::string& sessionId);
 
@@ -47,7 +48,7 @@ private:
      * @brief 按旁路缓存策略读取会话，未命中时查 MySQL 并回填。
      * @param sessionId 会话 ID，调用方须已持有 _mutex。
      * @return 会话信息；数据库也未找到时返回空值。
-     * @throws chat2Data::Chat2DataException 参数、缓存格式或后端操作错误。
+     * @throws chat2Data::Chat2DataException JSON 解析或后端操作错误。
      */
     std::optional<SessionInfo> findSession(const std::string& sessionId);
 

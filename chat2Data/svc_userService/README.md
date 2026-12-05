@@ -97,6 +97,8 @@ RPC 信道管理器仍是预留依赖，当前可不传入。
 - 业务层编排 Cache-Aside，数据层继续分别提供 DB、Redis 操作。
 - 新建 UUID 会话仅写入 MySQL，首次读取时回填缓存，不再执行多余的缓存删除。
 - 已有数据变更后删除对应缓存；读取先查询 Redis，未命中才访问 DB 并回填。
+- 注册与登录分开：新账号以 OFFLINE 状态写入 MySQL，随后立即回填 ID、昵称、邮箱三个用户缓存入口，
+  固定一小时过期，不创建登录会话。缓存回填失败时数据库记录已经提交，异常继续向上传播。
 - 会话有效性检查同时读取所属用户的旁路缓存；用户状态变化后，现有业务流程会删除用户缓存。
   `isSessionValid()` 仍要求用户为 ONLINE；会话登录入口负责依据现存会话恢复 ONLINE，允许初始为 OFFLINE。
   会话登录完成后 MySQL 状态更新、三个旧用户缓存删除，重复调用不会生成额外会话。
@@ -152,7 +154,10 @@ ctest --test-dir build --output-on-failure \
 `chat2Data::userService::UserService`，构造时接收外部创建的 `std::shared_ptr<UserBusiness>`。
 全部 RPC 按“ClosureGuard → 请求解析 → 业务调用 → 响应封装 → 异常处理”展开，
 完成回调在正常返回、提前返回和异常转换后均只执行一次。
-字段合法性复用业务层及其数据接口的检查，RPC 层不再重复检查空字段。
+字段合法性统一由业务入口检查，RPC 层不再重复检查空字段。
+用户输入统一由 UserBusiness 入口校验，数据类和会话管理器接收已校验参数。
+缓存读取信任本项目写入的固定结构，直接反序列化并赋值，不重复检查字段数量、类型、非空值和索引归属；
+Redis 操作失败和 JSON 解析失败仍上报原有错误码。
 注册和密码登录在业务入口统一检查原始密码，内部哈希计算、比较函数只处理已校验的输入。
 
 - 每次调用清空旧响应并回显 `request_id`；允许空请求 ID，不改变业务字段约束。
@@ -235,7 +240,9 @@ cmake -S . -B build
 cmake --build build --target user_service -j 2
 ```
 
-也可从用户服务目录作为 CMake 入口构建，仍复用根项目的 Proto、ODB 和公共代码：
+日常开发统一使用上面的根目录 `build`，只指定 `user_service` 目标即可，
+不需要在 `svc_userService` 下另建一套 CMake 构建目录。
+确需独立构建时，仍可复用根项目的 Proto、ODB 和公共代码，将中间文件放在根构建目录内：
 
 ```bash
 cmake -S svc_userService -B build/userServiceStandalone -DBUILD_TESTING=OFF

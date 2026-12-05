@@ -78,21 +78,32 @@ TEST_F(UserBusinessTest, RequiresOnlyCurrentBusinessDependencies) {
     EXPECT_NO_THROW(UserBusiness(_manager, _users));
 }
 
-// 验证注册前后的唯一性检查、bcrypt 持久化、默认离线和写后删除缓存。
+// 验证注册唯一性、bcrypt 持久化、立即回填离线用户缓存，且不创建登录会话。
 TEST_F(UserBusinessTest, RegistersHashedPasswordAndChecksUniqueness) {
     auto candidate = makeUser();
     EXPECT_TRUE(_business->isNicknameUnique(candidate._nickname));
     EXPECT_TRUE(_business->isEmailUnique(candidate._email));
     candidate._userId = _business->registerUser(candidate._nickname, "correct-password", candidate._email);
     trackUser(candidate);
-    EXPECT_EQ(_redis->exists("user:" + candidate._userId), 0);
-    EXPECT_EQ(_redis->exists("user:nickname:" + candidate._nickname), 0);
-    EXPECT_EQ(_redis->exists("user:email:" + candidate._email), 0);
+    EXPECT_EQ(_redis->exists("user:" + candidate._userId), 1);
+    EXPECT_EQ(_redis->exists("user:nickname:" + candidate._nickname), 1);
+    EXPECT_EQ(_redis->exists("user:email:" + candidate._email), 1);
+    EXPECT_GT(_redis->ttl("user:" + candidate._userId), 3590);
+    EXPECT_GT(_redis->ttl("user:nickname:" + candidate._nickname), 3590);
+    EXPECT_GT(_redis->ttl("user:email:" + candidate._email), 3590);
     const auto stored = loadUser(candidate._userId);
     ASSERT_TRUE(stored);
     EXPECT_EQ(stored->getStatus(), UserStatus::OFFLINE);
     EXPECT_NE(stored->getPassword(), "correct-password");
     EXPECT_EQ(stored->getPassword().substr(0, 7), "$2b$12$");
+    const auto cached = _users->getUserByIdFromCache(candidate._userId);
+    ASSERT_TRUE(cached);
+    EXPECT_EQ(cached->_status, UserStatus::OFFLINE);
+    EXPECT_EQ(cached->_password, stored->getPassword());
+    odb::transaction transaction(_database->begin());
+    EXPECT_FALSE(_database->query_one<chat2Data::SessionEntity>(
+        odb::query<chat2Data::SessionEntity>::userId == candidate._userId));
+    transaction.commit();
     EXPECT_FALSE(_business->isNicknameUnique(candidate._nickname));
     EXPECT_FALSE(_business->isEmailUnique(candidate._email));
     expectError([&] { _business->registerUser(candidate._nickname, "password", "other@test.invalid"); },
@@ -211,6 +222,8 @@ TEST_F(UserBusinessTest, CorruptCacheAndBackendErrorsAreReported) {
 TEST_F(UserBusinessTest, RejectsInvalidRegistrationAndLoginArguments) {
     auto user = makeUser();
     const auto invalid = ErrorCode::USER_INVALID_ARGUMENT;
+    expectError([&] { _business->isNicknameUnique(""); }, invalid);
+    expectError([&] { _business->isEmailUnique(""); }, invalid);
     expectError([&] { _business->registerUser("", "password", user._email); }, invalid);
     expectError([&] { _business->registerUser("   ", "password", user._email); }, invalid);
     expectError([&] { _business->registerUser(std::string("bad\0name", 8), "password", user._email); }, invalid);
@@ -223,6 +236,9 @@ TEST_F(UserBusinessTest, RejectsInvalidRegistrationAndLoginArguments) {
     expectError([&] { _business->passwordLogin("", "password"); }, invalid);
     expectError([&] { _business->sessionLogin(""); }, invalid);
     expectError([&] { _business->logout(""); }, invalid);
+    expectError([&] { _business->getUserInfo("", ""); }, invalid);
+    std::string userId;
+    expectError([&] { _business->isSessionValid("", userId); }, invalid);
 }
 
 // 验证正常中文昵称可注册、查询和用于密码登录。
@@ -293,8 +309,6 @@ TEST_F(UserBusinessTest, StatusAndCacheDataOperationsRemainIndependent) {
     EXPECT_EQ(_redis->exists("user:email:" + user._email), 0);
     expectError([&] { badMysql.saveUser(user, true); }, ErrorCode::USER_MYSQL_ERROR);
     expectError([&] { _users->saveUser(makeUser(), true); }, ErrorCode::USER_NOT_FOUND);
-    expectError([&] { _users->saveUser(UserInfo{}, true); }, ErrorCode::USER_INVALID_ARGUMENT);
-    expectError([&] { _users->deleteUserCache(UserInfo{}); }, ErrorCode::USER_INVALID_ARGUMENT);
 }
 
 // 验证两个设备同时退出后，数据库状态为离线，两个会话均不可再次使用。
@@ -590,6 +604,8 @@ TEST_F(UserBusinessTest, VerifyCodeLoginReportsBackendFailuresBeforeConsumption)
         _manager,
         std::make_shared<UserData>(biteodb::DBFactory::mysql(badMysqlSettings()), _redis),
         _verifyCodes);
+    // 注册已回填邮箱缓存；这里主动制造未命中，验证查询 MySQL 失败发生在消费验证码之前。
+    _redis->del("user:email:" + user._email);
     expectError([&] { badMysql.verifyCodeLogin(user._email, code->_code, codeId); }, ErrorCode::USER_MYSQL_ERROR);
     EXPECT_TRUE(_verifyCodes->getVerifyCodeById(codeId));
 }

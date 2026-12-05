@@ -33,16 +33,6 @@ UserData::UserData(std::shared_ptr<odb::database> database, std::shared_ptr<sw::
 }
 
 void UserData::saveUser(const UserInfo& userInfo, bool syncSessionStatus) {
-    if (userInfo._userId.empty() || userInfo._nickname.empty() || userInfo._email.empty()
-        || userInfo._password.empty()) {
-        ERR("{}", "用户必填字段不能为空");
-        throw chat2Data::Chat2DataException(chat2Data::ErrorCode::USER_INVALID_ARGUMENT);
-    }
-    if (userInfo._status != UserStatus::OFFLINE && userInfo._status != UserStatus::ONLINE) {
-        ERR("{}", "用户在线状态无效");
-        throw chat2Data::Chat2DataException(chat2Data::ErrorCode::USER_INVALID_ARGUMENT);
-    }
-
     try {
         //1.开启事务
         odb::transaction trans(_database->begin());
@@ -99,11 +89,6 @@ void UserData::saveUser(const UserInfo& userInfo, bool syncSessionStatus) {
 }
 
 std::optional<UserInfo> UserData::getUserById(const std::string& userId) {
-    if (userId.empty()) {
-        ERR("{}", "用户查询值不能为空");
-        throw chat2Data::Chat2DataException(chat2Data::ErrorCode::USER_INVALID_ARGUMENT);
-    }
-
     try {
         //1.开启事务
         odb::transaction trans(_database->begin());
@@ -134,11 +119,6 @@ std::optional<UserInfo> UserData::getUserById(const std::string& userId) {
 }
 
 std::optional<UserInfo> UserData::getUserByNickname(const std::string& nickname) {
-    if (nickname.empty()) {
-        ERR("{}", "用户查询值不能为空");
-        throw chat2Data::Chat2DataException(chat2Data::ErrorCode::USER_INVALID_ARGUMENT);
-    }
-
     try {
         //1.开启事务
         odb::transaction trans(_database->begin());
@@ -169,11 +149,6 @@ std::optional<UserInfo> UserData::getUserByNickname(const std::string& nickname)
 }
 
 std::optional<UserInfo> UserData::getUserByEmail(const std::string& email) {
-    if (email.empty()) {
-        ERR("{}", "用户查询值不能为空");
-        throw chat2Data::Chat2DataException(chat2Data::ErrorCode::USER_INVALID_ARGUMENT);
-    }
-
     try {
         //1.开启事务
         odb::transaction trans(_database->begin());
@@ -213,17 +188,6 @@ bool UserData::isEmailExists(const std::string& email) {
 
 void UserData::updateUserCache(const UserInfo& userInfo) {
     try {
-        if (userInfo._userId.empty() || userInfo._nickname.empty() || userInfo._email.empty()
-            || userInfo._password.empty()) {
-            ERR("{}", "用户缓存参数无效");
-            throw chat2Data::Chat2DataException(chat2Data::ErrorCode::USER_INVALID_ARGUMENT);
-        }
-
-        if (userInfo._status != UserStatus::OFFLINE && userInfo._status != UserStatus::ONLINE) {
-            ERR("{}", "用户在线状态无效");
-            throw chat2Data::Chat2DataException(chat2Data::ErrorCode::USER_INVALID_ARGUMENT);
-        }
-
         //1.生成 ID、昵称和邮箱三个查询入口，三个 Hash 都保存完整用户信息
         const std::vector<std::string> keys{"user:" + userInfo._userId, "user:nickname:" + userInfo._nickname,
                                            "user:email:" + userInfo._email};
@@ -272,11 +236,6 @@ void UserData::updateUserCache(const UserInfo& userInfo) {
 }
 
 std::optional<UserInfo> UserData::getUserByIdFromCache(const std::string& userId) {
-    if (userId.empty()) {
-        ERR("{}", "用户查询值不能为空");
-        throw chat2Data::Chat2DataException(chat2Data::ErrorCode::USER_INVALID_ARGUMENT);
-    }
-
     //1.生成当前查询入口的缓存键
     const std::string key = "user:" + userId;
     try {
@@ -298,16 +257,7 @@ std::optional<UserInfo> UserData::getUserByIdFromCache(const std::string& userId
             }
         }
 
-        //4.校验字段类型和状态，避免 JSON 默认转换掩盖损坏的数据
-        if (userJson.size() != 5 || !userJson["userId"].isString() || !userJson["nickname"].isString()
-            || !userJson["email"].isString() || !userJson["password"].isString() || !userJson["status"].isInt()
-            || (userJson["status"].asInt() != static_cast<int>(UserStatus::OFFLINE)
-                && userJson["status"].asInt() != static_cast<int>(UserStatus::ONLINE))) {
-            ERR("用户缓存字段不完整或类型错误: key={}", key);
-            throw chat2Data::Chat2DataException(chat2Data::ErrorCode::USER_CACHE_FORMAT_ERROR);
-        }
-
-        //5.逐字段构造用户信息
+        //4.按写入约定逐字段构造用户信息
         UserInfo userInfo;
         userInfo._userId = userJson["userId"].asString();
         userInfo._nickname = userJson["nickname"].asString();
@@ -315,12 +265,6 @@ std::optional<UserInfo> UserData::getUserByIdFromCache(const std::string& userId
         userInfo._password = userJson["password"].asString();
         userInfo._status = static_cast<UserStatus>(userJson["status"].asInt());
 
-        //6.校验必填值及当前索引，拒绝放在其他用户键下的完整记录
-        if (userInfo._userId.empty() || userInfo._nickname.empty() || userInfo._email.empty()
-            || userInfo._password.empty() || userInfo._userId != userId) {
-            ERR("用户缓存与查询索引不一致: key={}", key);
-            throw chat2Data::Chat2DataException(chat2Data::ErrorCode::USER_CACHE_FORMAT_ERROR);
-        }
         return userInfo;
     } catch (const sw::redis::Error& error) {
         ERR("读取用户缓存失败: key={}, error={}", key, error.what());
@@ -329,11 +273,6 @@ std::optional<UserInfo> UserData::getUserByIdFromCache(const std::string& userId
 }
 
 std::optional<UserInfo> UserData::getUserByNicknameFromCache(const std::string& nickname) {
-    if (nickname.empty()) {
-        ERR("{}", "用户查询值不能为空");
-        throw chat2Data::Chat2DataException(chat2Data::ErrorCode::USER_INVALID_ARGUMENT);
-    }
-
     //1.生成当前查询入口的缓存键
     const std::string key = "user:nickname:" + nickname;
     try {
@@ -355,16 +294,7 @@ std::optional<UserInfo> UserData::getUserByNicknameFromCache(const std::string& 
             }
         }
 
-        //4.校验字段类型和状态，避免 JSON 默认转换掩盖损坏的数据
-        if (userJson.size() != 5 || !userJson["userId"].isString() || !userJson["nickname"].isString()
-            || !userJson["email"].isString() || !userJson["password"].isString() || !userJson["status"].isInt()
-            || (userJson["status"].asInt() != static_cast<int>(UserStatus::OFFLINE)
-                && userJson["status"].asInt() != static_cast<int>(UserStatus::ONLINE))) {
-            ERR("用户缓存字段不完整或类型错误: key={}", key);
-            throw chat2Data::Chat2DataException(chat2Data::ErrorCode::USER_CACHE_FORMAT_ERROR);
-        }
-
-        //5.逐字段构造用户信息
+        //4.按写入约定逐字段构造用户信息
         UserInfo userInfo;
         userInfo._userId = userJson["userId"].asString();
         userInfo._nickname = userJson["nickname"].asString();
@@ -372,12 +302,6 @@ std::optional<UserInfo> UserData::getUserByNicknameFromCache(const std::string& 
         userInfo._password = userJson["password"].asString();
         userInfo._status = static_cast<UserStatus>(userJson["status"].asInt());
 
-        //6.校验必填值及当前索引，拒绝放在其他用户键下的完整记录
-        if (userInfo._userId.empty() || userInfo._nickname.empty() || userInfo._email.empty()
-            || userInfo._password.empty() || userInfo._nickname != nickname) {
-            ERR("用户缓存与查询索引不一致: key={}", key);
-            throw chat2Data::Chat2DataException(chat2Data::ErrorCode::USER_CACHE_FORMAT_ERROR);
-        }
         return userInfo;
     } catch (const sw::redis::Error& error) {
         ERR("读取用户缓存失败: key={}, error={}", key, error.what());
@@ -386,11 +310,6 @@ std::optional<UserInfo> UserData::getUserByNicknameFromCache(const std::string& 
 }
 
 std::optional<UserInfo> UserData::getUserByEmailFromCache(const std::string& email) {
-    if (email.empty()) {
-        ERR("{}", "用户查询值不能为空");
-        throw chat2Data::Chat2DataException(chat2Data::ErrorCode::USER_INVALID_ARGUMENT);
-    }
-
     //1.生成当前查询入口的缓存键
     const std::string key = "user:email:" + email;
     try {
@@ -412,16 +331,7 @@ std::optional<UserInfo> UserData::getUserByEmailFromCache(const std::string& ema
             }
         }
 
-        //4.校验字段类型和状态，避免 JSON 默认转换掩盖损坏的数据
-        if (userJson.size() != 5 || !userJson["userId"].isString() || !userJson["nickname"].isString()
-            || !userJson["email"].isString() || !userJson["password"].isString() || !userJson["status"].isInt()
-            || (userJson["status"].asInt() != static_cast<int>(UserStatus::OFFLINE)
-                && userJson["status"].asInt() != static_cast<int>(UserStatus::ONLINE))) {
-            ERR("用户缓存字段不完整或类型错误: key={}", key);
-            throw chat2Data::Chat2DataException(chat2Data::ErrorCode::USER_CACHE_FORMAT_ERROR);
-        }
-
-        //5.逐字段构造用户信息
+        //4.按写入约定逐字段构造用户信息
         UserInfo userInfo;
         userInfo._userId = userJson["userId"].asString();
         userInfo._nickname = userJson["nickname"].asString();
@@ -429,12 +339,6 @@ std::optional<UserInfo> UserData::getUserByEmailFromCache(const std::string& ema
         userInfo._password = userJson["password"].asString();
         userInfo._status = static_cast<UserStatus>(userJson["status"].asInt());
 
-        //6.校验必填值及当前索引，拒绝放在其他用户键下的完整记录
-        if (userInfo._userId.empty() || userInfo._nickname.empty() || userInfo._email.empty()
-            || userInfo._password.empty() || userInfo._email != email) {
-            ERR("用户缓存与查询索引不一致: key={}", key);
-            throw chat2Data::Chat2DataException(chat2Data::ErrorCode::USER_CACHE_FORMAT_ERROR);
-        }
         return userInfo;
     } catch (const sw::redis::Error& error) {
         ERR("读取用户缓存失败: key={}, error={}", key, error.what());
@@ -443,12 +347,8 @@ std::optional<UserInfo> UserData::getUserByEmailFromCache(const std::string& ema
 }
 
 void UserData::deleteUserCache(const UserInfo& userInfo) {
-    //1.确认能够定位用户的三个缓存入口
-    if (userInfo._userId.empty() || userInfo._nickname.empty() || userInfo._email.empty()) {
-        throw chat2Data::Chat2DataException(chat2Data::ErrorCode::USER_INVALID_ARGUMENT);
-    }
     try {
-        //2.同一条 DEL 删除三个索引，避免只删 ID 缓存而仍从昵称或邮箱读到旧状态
+        //1.同一条 DEL 删除三个索引，避免只删 ID 缓存而仍从昵称或邮箱读到旧状态
         const std::vector<std::string> keys{
             "user:" + userInfo._userId, "user:nickname:" + userInfo._nickname, "user:email:" + userInfo._email};
         // 返回删除数量为 0 表示缓存本来就不存在，可视作清理完成；命令失败会抛出 Redis 异常。

@@ -42,14 +42,10 @@ protected:
     std::shared_ptr<SessionManager> _manager;  // 待测会话管理器。
 };
 
-// 验证依赖为空及业务参数为空均报告项目异常。
-TEST_F(SessionManagerTest, RejectsNullDependencyAndEmptyArguments) {
+// 组件构造检查注入依赖；业务参数由 UserBusiness 入口负责。
+TEST_F(SessionManagerTest, RejectsNullDependencies) {
     expectError([&] { SessionManager manager(nullptr, _users); }, ErrorCode::USER_INVALID_ARGUMENT);
     expectError([&] { SessionManager manager(_data, nullptr); }, ErrorCode::USER_INVALID_ARGUMENT);
-    expectError([&] { _manager->createSession(""); }, ErrorCode::USER_INVALID_ARGUMENT);
-    expectError([&] { _manager->isSessionValid(""); }, ErrorCode::USER_INVALID_ARGUMENT);
-    expectError([&] { _manager->getUserId(""); }, ErrorCode::USER_INVALID_ARGUMENT);
-    expectError([&] { _manager->deleteSession(""); }, ErrorCode::USER_INVALID_ARGUMENT);
 }
 
 // 验证创建只写 DB，首次读取回填三天 Hash，命中时不延长 TTL。

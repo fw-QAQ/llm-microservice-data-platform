@@ -154,17 +154,7 @@ TEST_F(SessionDataTest, BackendErrorsRemainSeparated) {
     EXPECT_TRUE(badMysql.getSessionByIdFromCache(session._sessionId));
 }
 
-// 验证各接口拒绝空会话信息和空会话 ID。
-TEST_F(SessionDataTest, RejectsInvalidArguments) {
-    SessionData data(_database, _redis);
-    const auto invalid = chat2Data::ErrorCode::USER_INVALID_ARGUMENT;
-    expectError([&] { data.saveSession(SessionInfo{}); }, invalid);
-    expectError([&] { data.getSessionById(""); }, invalid);
-    expectError([&] { data.deleteSession(""); }, invalid);
-    expectError([&] { data.updateSessionCache(SessionInfo{}); }, invalid);
-    expectError([&] { data.getSessionByIdFromCache(""); }, invalid);
-    expectError([&] { data.deleteSessionFromCache(""); }, invalid);
-}
+
 
 }  // namespace
 }  // namespace userService::test

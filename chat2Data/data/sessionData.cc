@@ -31,11 +31,6 @@ SessionData::SessionData(std::shared_ptr<odb::database> database, std::shared_pt
 }
 
 void SessionData::saveSession(const SessionInfo& sessionInfo) {
-    if (sessionInfo._sessionId.empty() || sessionInfo._userId.empty()) {
-        ERR("{}", "会话 ID 和用户 ID 不能为空");
-        throw chat2Data::Chat2DataException(chat2Data::ErrorCode::USER_INVALID_ARGUMENT);
-    }
-
     try {
         //1.开启事务
         odb::transaction trans(_database->begin());
@@ -61,11 +56,6 @@ void SessionData::saveSession(const SessionInfo& sessionInfo) {
 }
 
 std::optional<SessionInfo> SessionData::getSessionById(const std::string& sessionId) {
-    if (sessionId.empty()) {
-        ERR("{}", "会话 ID 不能为空");
-        throw chat2Data::Chat2DataException(chat2Data::ErrorCode::USER_INVALID_ARGUMENT);
-    }
-
     try {
         //1.开启事务
         odb::transaction trans(_database->begin());
@@ -91,11 +81,6 @@ std::optional<SessionInfo> SessionData::getSessionById(const std::string& sessio
 }
 
 bool SessionData::deleteSession(const std::string& sessionId) {
-    if (sessionId.empty()) {
-        ERR("{}", "会话 ID 不能为空");
-        throw chat2Data::Chat2DataException(chat2Data::ErrorCode::USER_INVALID_ARGUMENT);
-    }
-
     try {
         //1.开启事务
         odb::transaction trans(_database->begin());
@@ -116,11 +101,6 @@ bool SessionData::deleteSession(const std::string& sessionId) {
 
 void SessionData::updateSessionCache(const SessionInfo& sessionInfo) {
     try {
-        if (sessionInfo._sessionId.empty() || sessionInfo._userId.empty()) {
-            ERR("{}", "会话缓存参数无效");
-            throw chat2Data::Chat2DataException(chat2Data::ErrorCode::USER_INVALID_ARGUMENT);
-        }
-
         //1.生成缓存键并组织会话信息
         const std::string key = "session:" + sessionInfo._sessionId;
         Json::Value sessionJson(Json::objectValue);
@@ -159,10 +139,6 @@ void SessionData::updateSessionCache(const SessionInfo& sessionInfo) {
 
 std::optional<SessionInfo> SessionData::getSessionByIdFromCache(const std::string& sessionId) {
     try {
-        if (sessionId.empty()) {
-            ERR("{}", "会话 ID 不能为空");
-            throw chat2Data::Chat2DataException(chat2Data::ErrorCode::USER_INVALID_ARGUMENT);
-        }
         //1.直接从 Redis 读取 Hash。
         std::unordered_map<std::string, std::string> fields;
         // inserter 将 HGETALL 返回的字段名/值二元组插入容器；此方法只查询 Redis，不回源 DB。
@@ -180,13 +156,7 @@ std::optional<SessionInfo> SessionData::getSessionByIdFromCache(const std::strin
                 throw chat2Data::Chat2DataException(chat2Data::ErrorCode::USER_CACHE_FORMAT_ERROR);
             }
         }
-        //3.校验字段并转换会话信息
-        // 必须确认会话ID与所查缓存键一致，防止把错放的其他会话记录视为当前会话。
-        if (sessionJson.size() != 2 || !sessionJson["sessionId"].isString() || !sessionJson["userId"].isString()
-            || sessionJson["sessionId"].asString() != sessionId || sessionJson["userId"].asString().empty()) {
-            ERR("{}", "会话缓存字段不完整或与会话 ID 不一致");
-            throw chat2Data::Chat2DataException(chat2Data::ErrorCode::USER_CACHE_FORMAT_ERROR);
-        }
+        //3.按写入约定逐字段构造会话信息
         SessionInfo sessionInfo;
         sessionInfo._sessionId = sessionJson["sessionId"].asString();
         sessionInfo._userId = sessionJson["userId"].asString();
@@ -199,10 +169,6 @@ std::optional<SessionInfo> SessionData::getSessionByIdFromCache(const std::strin
 
 bool SessionData::deleteSessionFromCache(const std::string& sessionId) {
     try {
-        if (sessionId.empty()) {
-            ERR("{}", "会话 ID 不能为空");
-            throw chat2Data::Chat2DataException(chat2Data::ErrorCode::USER_INVALID_ARGUMENT);
-        }
         //1.只删除指定会话键；0 表示已不存在而非执行失败，真正的命令错误由 catch 转换
         // 同一用户的其他设备会话使用不同的键，不会被本次删除影响。
         return _redis->del("session:" + sessionId) != 0;

@@ -8,6 +8,8 @@
 
 namespace userService {
 
+// 业务字段由 UserBusiness 入口校验；数据接口接收已校验参数，按本项目统一写入的缓存格式读写。
+
 // 本类分别提供 MySQL 会话记录与 Redis 缓存操作，不自动执行旁路缓存回源或状态更新。
 class SessionData {
 public:
@@ -22,7 +24,7 @@ public:
     /**
      * @brief 仅向 MySQL 插入新会话，正常返回表示事务提交成功。
      * @param sessionInfo 会话 ID 和所属用户 ID；同一用户允许关联多个不同会话。
-     * @throws chat2Data::Chat2DataException 必填值为空、会话 ID 冲突或 MySQL 操作失败。
+     * @throws chat2Data::Chat2DataException 会话 ID 冲突或 MySQL 操作失败。
      * @note 失败通过异常表达，故无需再返回 bool；本方法不访问 Redis，也不更新用户在线状态。
      */
     void saveSession(const SessionInfo& sessionInfo);
@@ -31,7 +33,7 @@ public:
      * @brief 按会话 ID 查询 MySQL。
      * @param sessionId 非空会话 ID。
      * @return 会话信息；未找到时返回空值。
-     * @throws chat2Data::Chat2DataException 参数无效或 MySQL 操作失败。
+     * @throws chat2Data::Chat2DataException MySQL 操作失败。
      */
     std::optional<SessionInfo> getSessionById(const std::string& sessionId);
 
@@ -39,7 +41,7 @@ public:
      * @brief 仅删除 MySQL 中指定会话的记录。
      * @param sessionId 会话 ID。
      * @return 确实删除记录为 true，记录已不存在为 false；false 不表示数据库操作失败。
-     * @throws chat2Data::Chat2DataException 参数无效或 MySQL 操作失败。
+     * @throws chat2Data::Chat2DataException MySQL 操作失败。
      */
     bool deleteSession(const std::string& sessionId);
 
@@ -54,7 +56,7 @@ public:
      * @brief 按会话 ID 读取 Redis Hash，不回源 MySQL。
      * @param sessionId 非空会话 ID。
      * @return 会话信息；缓存未命中时返回空值。
-     * @throws chat2Data::Chat2DataException 参数无效、缓存内容损坏或 Redis 操作失败。
+     * @throws chat2Data::Chat2DataException JSON 解析失败或 Redis 操作失败。
      */
     std::optional<SessionInfo> getSessionByIdFromCache(const std::string& sessionId);
 

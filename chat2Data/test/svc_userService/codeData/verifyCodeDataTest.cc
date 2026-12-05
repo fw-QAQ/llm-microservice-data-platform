@@ -15,31 +15,12 @@ namespace {
 using VerifyCodeDataTest = DataTest;
 using chat2Data::ErrorCode;
 
-// 验证空客户端和空验证码 ID 被拒绝。
-TEST_F(VerifyCodeDataTest, RejectsNullInjectedClientAndEmptyId) {
+// 构造函数只检查共享客户端依赖。
+TEST_F(VerifyCodeDataTest, RejectsNullInjectedClient) {
     expectError([&] { VerifyCodeData data(nullptr); }, ErrorCode::USER_INVALID_ARGUMENT);
-    VerifyCodeData data(_redis);
-    expectError([&] { data.getVerifyCodeById(""); }, ErrorCode::USER_INVALID_ARGUMENT);
-    expectError([&] { data.deleteVerifyCode(""); }, ErrorCode::USER_INVALID_ARGUMENT);
 }
 
-// 验证不完整的记录不能作为新验证码保存。
-TEST_F(VerifyCodeDataTest, RejectsInvalidRecords) {
-    VerifyCodeData data(_redis);
-    expectError([&] { data.saveVerifyCode(VerifyCodeInfo{}); }, ErrorCode::USER_INVALID_ARGUMENT);
-    auto code = makeCode();
-    code._code.clear();
-    expectError([&] { data.saveVerifyCode(code); }, ErrorCode::USER_INVALID_ARGUMENT);
-    code = makeCode();
-    code._email.clear();
-    expectError([&] { data.saveVerifyCode(code); }, ErrorCode::USER_INVALID_ARGUMENT);
-    code = makeCode();
-    code._createdAt = 0;
-    expectError([&] { data.saveVerifyCode(code); }, ErrorCode::USER_INVALID_ARGUMENT);
-    code = makeCode();
-    code._codeId.clear();
-    expectError([&] { data.saveVerifyCode(code); }, ErrorCode::USER_INVALID_ARGUMENT);
-}
+
 
 // 验证所有字段通过 JSON 正确保存和还原，读取本身不会消费验证码。
 TEST_F(VerifyCodeDataTest, SavesAndReadsAllFields) {
@@ -139,39 +120,17 @@ TEST_F(VerifyCodeDataTest, ExpiredRecordCannotBeConsumed) {
     EXPECT_EQ(_redis->exists(key), 0);
 }
 
-// 验证损坏 JSON、缺失字段及额外字段读取时报错，删除接口仍可直接清理坏记录。
-TEST_F(VerifyCodeDataTest, RejectsMalformedCacheFields) {
+// JSON 无法解析时报告解析失败，删除接口仍能直接清理该记录。
+TEST_F(VerifyCodeDataTest, JsonParseFailureIsReportedAndRecordCanBeDeleted) {
     VerifyCodeData data(_redis);
-    for (int type = 0; type < 6; ++type) {
-        const auto code = makeCode();
-        data.saveVerifyCode(code);
-        const auto key = "verifyCode:" + code._codeId;
-        Json::Value codeJson;
-        std::string error;
-        ASSERT_TRUE(bitejson::unserialize(*_redis->get(key), &codeJson, &error));
-        std::string corrupted;
-        if (type == 0) {
-            corrupted = "invalid json";
-        } else {
-            if (type == 1) {
-                codeJson.removeMember("createdAt");
-            } else if (type == 2) {
-                codeJson["unexpected"] = 1;
-            } else if (type == 3) {
-                codeJson = Json::Value(Json::arrayValue);
-            } else if (type == 4) {
-                codeJson["codeId"] = "different-code-id";
-            } else {
-                codeJson["createdAt"] = "invalid timestamp";
-            }
-            ASSERT_TRUE(bitejson::serialize(codeJson, &corrupted));
-        }
-        _redis->setex(key, 300, corrupted);
-        expectError([&] { data.getVerifyCodeById(code._codeId); }, ErrorCode::USER_CACHE_FORMAT_ERROR);
-        EXPECT_EQ(_redis->get(key).value(), corrupted);
-        EXPECT_TRUE(data.deleteVerifyCode(code._codeId));
-        EXPECT_EQ(_redis->exists(key), 0);
-    }
+    const auto code = makeCode();
+    data.saveVerifyCode(code);
+    const std::string key = "verifyCode:" + code._codeId;
+    _redis->setex(key, 300, "invalid json");
+    expectError([&] { data.getVerifyCodeById(code._codeId); }, ErrorCode::USER_CACHE_FORMAT_ERROR);
+    EXPECT_EQ(_redis->get(key).value(), "invalid json");
+    EXPECT_TRUE(data.deleteVerifyCode(code._codeId));
+    EXPECT_EQ(_redis->exists(key), 0);
 }
 
 // 验证读取错误的 Redis 数据类型时报错，删除则不受值类型限制。

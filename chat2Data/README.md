@@ -1,7 +1,7 @@
 # chat2Data
 
 实现位于 `common/errorHandler.h` 和 `common/errorHandler.cc`，接口使用 `chat2Data` 命名空间。
-目前仅定义 `ErrorCode::SUCCESS = 0`，其余子服务保留错误码和描述映射的注释区域。
+已定义 `ErrorCode::SUCCESS = 0` 和用户服务的业务错误码；其余子服务保留错误码及描述映射区域。
 
 - `error2String` 通过 `std::unordered_map` 查询描述；未定义的错误码返回“未知错误”。
 - `getServiceName` 对 SUCCESS 直接返回“操作成功”；其余按 100~799 的七个服务区间识别服务，范围外返回“未知服务”。
@@ -18,12 +18,27 @@
 ## 网关接口层（当前阶段）
 
 `svc_gatewayService/gatewayServiceImpl.h` 和 `.cc` 在 `GatewayService` 命名空间中定义并绑定 API.md 的 30 条路由。
-仅 `GET /health` 实现实际响应，字段为 `status`、`service` 和运行时 Unix 秒级 `timestamp`。
-其余 29 个方法保留接口定义，统一返回 HTTP 501 文本占位响应，不伪造业务 `errorCode` 或后端结果。
+`GET /health` 返回 `status`、`service` 和运行时 Unix 秒级 `timestamp`。
+九个用户接口已通过 `UserService_Stub` 调用对应 RPC，处理函数使用任务约定的 `handle*` 命名。
+退出登录和获取用户信息先调用 `IsSessionValid`，鉴权失败立即结束；用户信息接口按 API.md
+使用 POST 查询参数，并将 `userId` 原样传给用户业务层处理资料访问权限。
+其余 20 个业务接口保留 HTTP 501 文本占位响应。
 接口对象由 `GatewayServer` 使用 `std::unique_ptr` 独占管理，构造前初始化 bitelog，并注入非空的
 `biterpc::SvcChannels` 和
 `bitesvc::SvcWatcher`；构造函数只保存组件，不连接 Etcd 或启动监控。
-静态资源使用可执行文件所在目录下的 `www`，完整路径解析失败时回退到 `/www`。
+网关可执行文件输出到 `svc_gatewayService/build/gatewayService`；静态资源使用同目录下的 `www`，
+即 `svc_gatewayService/build/www`，完整路径解析失败时回退到 `/www`。
+前端源码位于 `svc_gatewayService/www`，运行时需放置或链接到可执行文件旁的 `www`；
+来源、许可证和本地适配记录见 `svc_gatewayService/frontendSource.md`。
+JSON 读写复用当前脚手架的 `bitejson::unserialize/serialize`（位于 `json_util.h/.cc`）。
+网关仅检查字段是否存在以及 JSON 类型；邮箱、密码等业务取值约束由用户业务层负责。
+请求 ID 必须是非空字符串；用户信息查询中的三个参数必须各出现一次。
+HTTP 结构错误使用 HTTP 400 和 API.md 的 `errorCode=400`；节点或 RPC 故障使用 HTTP 503 和
+`errorCode=503`；无效后端响应或序列化失败使用 HTTP 500 和 `errorCode=500`。
+用户 RPC 业务错误使用 HTTP 200，并保留后端业务码和描述；鉴权判定无效使用 HTTP 401 和
+`USER_SESSION_INVALID=113`。HTTP 状态与业务错误码分别设置，成功 `errorMsg` 固定为空。
+每次用户 RPC 设置 5000 毫秒超时并关闭自动重试，避免重复注册、发验证码或创建登录会话。
+HTTP 响应沿用入口的 requestId，网关不再比较后端响应的 request_id；通信失败和业务错误仍正常处理。
 路由绑定时挂载静态目录；目录不存在时记录警告，仍然注册全部 API。
 路由绑定只在监听前串行调用一次；命名路径参数 `:fileId` 对应 API.md 的 `{fileId}`。
 
@@ -33,6 +48,8 @@
 `start()` 启动成功或已经运行时返回 `true`，端口绑定或监听启动失败返回 `false`；组件未就绪时抛出异常。
 `stop()` 完整停止 HTTP 和服务发现，等待已有 HTTP 请求结束后取消监控并回收初始化线程。
 重复停止安全，析构时调用同一停止流程；运行状态直接查询 httplib，不另外维护原子标记。
+`isRunning()` 和 `getPort()` 查询不输出日志；运行状态由实际启停和监听线程退出时记录，
+重复 `start()` 或已完整停止后的 `stop()` 不再重复打印相同状态。
 `GatewayServerBuilder` 保存信道管理器、服务发现对象和构建结果，设置 HTTP 读写超时为 300 秒。
 重复 `build()` 复用同一服务器，已停服则重新启动；成功构建后禁止修改配置。
 首次构建失败时清理本次成员状态，允许修改配置后重试。
@@ -47,7 +64,8 @@ Builder 成功构建后释放临时组件引用，保留服务器和配置；重
 停止操作必须在控制线程中执行，不能放到信号处理函数、初始快照回调或事件回调中。
 `main.cc` 定义 gflags 配置并处理 SIGINT/SIGTERM；信号处理函数只记录信号，主循环完成日志和停服操作。
 CMake 目标包括接口库 `gateway_service_impl`、服务器库 `gateway_server` 和可执行目标 `gateway_service`。
-构建时显式指定既有脚手架的安装前缀，避免误用仓库内的其他源码副本。
+根构建会从真实源码目录旁的 `../../cpp-microservice-scaffold/install-release` 查找已安装的脚手架，
+从工作区的符号链接入口配置时也适用。其他安装位置可用 `CMAKE_PREFIX_PATH` 或 `bite_scaffold_DIR` 指定。
 
 ## 单独使用服务发现停止接口
 
@@ -119,6 +137,8 @@ cmake --build build --parallel 2
 ctest --test-dir build --output-on-failure
 ```
 
+当前容器中可省略上述 `CMAKE_PREFIX_PATH` 参数；从子模块独立配置网关时仍需显式传入安装位置。
+
 可执行文件直接生成在各自测试源码目录；编译中间文件仍由现有 CMake 构建目录管理。
 在模块根目录完成首次配置后，可进入对应目录单独编译并直接运行：
 
@@ -133,6 +153,24 @@ cmake --build /home/dev/workspace/llm-microservice-data-platform/chat2Data/build
 ```
 
 CTest 使用相同的测试可执行文件和测试目录；生成的二进制文件不纳入 Git 版本管理。
+
+用户网关测试位于 `test/svc_gatewayService/userService/gatewayUserServiceTest.cc`，使用本机真实
+HTTP 和 brpc 监听、记录型用户服务覆盖九个接口的字段映射、结果格式、业务及通信错误、
+JSON 类型、查询参数、鉴权短路和静态资源挂载，不依赖 MySQL、Redis 或 Etcd。
+
+```bash
+cmake --build build --target chat2_data_gateway_user_test
+ctest --test-dir build -R '^chat2_data_gateway_user_test$' --output-on-failure
+```
+
+网关也支持单独配置，复用同一套 Proto 生成与链接规则：
+
+```bash
+cmake -S svc_gatewayService -B svc_gatewayService/build \
+    -DCMAKE_PREFIX_PATH=/home/dev/workspace/cpp-microservice-scaffold/install-release
+cmake --build svc_gatewayService/build --parallel 2
+```
+
 
 源码在 `/home/dev/workspace/llm-microservice-data-platform/chat2Data` 中进行版本管理。
 工作区 `/home/dev/workspace/chat2DataProj/chat2data-tech/chat2Data` 的 `common`、`test`、`CMakeLists.txt`

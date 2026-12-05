@@ -1,5 +1,16 @@
 cmake_minimum_required(VERSION 3.16)
+
+# 默认导出真实编译参数，供 VS Code 等工具同步包含目录、宏和预包含头。
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON CACHE BOOL "Export compilation commands for C++ tools")
 project(chat2Data LANGUAGES CXX)
+
+# 工作区的 CMakeLists.txt 是符号链接，按真实文件位置寻找旁边已安装的 Release 脚手架。
+# PATHS 只补充默认搜索位置，调用方仍可通过 bite_scaffold_DIR 或 CMAKE_PREFIX_PATH 指定安装包。
+get_filename_component(CHAT2_DATA_CMAKE_FILE "${CMAKE_CURRENT_LIST_FILE}" REALPATH)
+get_filename_component(CHAT2_DATA_SOURCE_DIRECTORY "${CHAT2_DATA_CMAKE_FILE}" DIRECTORY)
+find_package(bite_scaffold CONFIG REQUIRED
+    PATHS "${CHAT2_DATA_SOURCE_DIRECTORY}/../../cpp-microservice-scaffold/install-release"
+)
 
 add_library(chat2_data_common STATIC
     common/errorHandler.cc
@@ -67,4 +78,5 @@ if(BUILD_TESTING)
         WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/test/svc_gatewayService"
     )
     add_subdirectory(test/svc_userService)
+    add_subdirectory(test/svc_gatewayService/userService)
 endif()

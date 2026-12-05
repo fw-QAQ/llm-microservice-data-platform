@@ -1,8 +1,12 @@
-cmake_minimum_required(VERSION 3.10)
+cmake_minimum_required(VERSION 3.16)
 project(GatewayService LANGUAGES CXX)
 
 find_package(bite_scaffold CONFIG REQUIRED)
 find_package(Threads REQUIRED)
+# 根构建复用既有 Proto 目标；从网关目录独立配置时也生成并链接相同的用户 RPC 协议。
+if(NOT TARGET chat2Data::proto)
+    add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../proto" "${CMAKE_CURRENT_BINARY_DIR}/proto")
+endif()
 find_package(httplib CONFIG QUIET)
 if(NOT TARGET httplib::httplib)
     find_path(CPP_HTTPLIB_INCLUDE_DIR NAMES httplib.h)
@@ -21,8 +25,10 @@ add_library(GatewayService::impl ALIAS gateway_service_impl)
 target_compile_features(gateway_service_impl PUBLIC cxx_std_17)
 set_target_properties(gateway_service_impl PROPERTIES CXX_EXTENSIONS OFF)
 target_include_directories(gateway_service_impl PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_include_directories(gateway_service_impl PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../common")
+add_dependencies(gateway_service_impl chat2_data_proto_codegen)
 target_link_libraries(gateway_service_impl PUBLIC
-    httplib::httplib bite_scaffold::bite_scaffold
+    httplib::httplib bite_scaffold::bite_scaffold chat2Data::proto
 )
 
 add_library(gateway_server STATIC gatewayServer.cc)
@@ -34,5 +40,8 @@ target_link_libraries(gateway_server PUBLIC GatewayService::impl Threads::Thread
 
 add_executable(gateway_service main.cc)
 target_compile_features(gateway_service PRIVATE cxx_std_17)
-set_target_properties(gateway_service PROPERTIES CXX_EXTENSIONS OFF OUTPUT_NAME gatewayService)
+set_target_properties(gateway_service PROPERTIES
+    CXX_EXTENSIONS OFF OUTPUT_NAME gatewayService
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/build"
+)
 target_link_libraries(gateway_service PRIVATE GatewayService::server)

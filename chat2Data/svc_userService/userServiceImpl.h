@@ -24,7 +24,7 @@ public:
 
     // 所有 RPC 均回显 request_id；请求和响应指针由框架保证非空且在调用期间有效。
     // ClosureGuard 在所有返回和异常分支调用一次 done；done 允许为空，便于同步调用。
-    // 请求字段直接交给业务接口，复用业务层及其数据接口的参数检查；RPC 不重复校验。
+    // 请求字段直接交给业务接口，复用 UserBusiness 入口的参数检查；RPC 不重复校验。
     // request_id 只回显，不参与业务校验。
     // 成功仅设置 SUCCESS，不写成功描述；业务异常转换为原错误码，其他异常转换为 USER_BUSINESS_ERROR。
 

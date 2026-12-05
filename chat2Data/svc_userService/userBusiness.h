@@ -44,13 +44,14 @@ public:
     bool isEmailUnique(const std::string& email);
 
     /**
-     * @brief 注册初始离线的用户，仅向数据库保存 bcrypt 密码结果。
+     * @brief 注册初始离线的用户，保存 bcrypt 密码结果并立即回填用户缓存。
      * @param nickname 符合昵称格式要求且未被占用的昵称。
      * @param password 非空原始密码，最多 72 字节，不能包含 NUL。
      * @param email 符合基本格式要求且未被占用的邮箱。
-     * @return UUID 生成的新用户 ID；正常返回时用户记录已提交到 MySQL。
+     * @return UUID 生成的新用户 ID；正常返回时 MySQL 记录及三个用户缓存入口均已写入。
      * @throws chat2Data::Chat2DataException 参数无效、预检查或数据库唯一约束冲突、哈希或数据访问失败。
-     * @note 唯一性预检查后仍可能发生并发注册冲突，以数据库约束为最终依据。
+     * @note 注册不创建会话。唯一性预检查后仍可能发生并发注册冲突，以数据库约束为最终依据。
+     *       缓存回填失败时 MySQL 记录已提交，后端异常继续向上传播。
      */
     std::string registerUser(const std::string& nickname, const std::string& password, const std::string& email);
 
@@ -121,7 +122,7 @@ private:
      * @brief 按用户 ID 读取旁路缓存，未命中时查 MySQL 并回填。
      * @param userId 用户 ID。
      * @return 用户信息；数据库也未找到时返回空值。
-     * @throws chat2Data::Chat2DataException 参数、缓存格式或后端操作错误。
+     * @throws chat2Data::Chat2DataException JSON 解析或后端操作错误。
      */
     std::optional<UserInfo> getUserById(const std::string& userId);
 
@@ -129,7 +130,7 @@ private:
      * @brief 按昵称读取旁路缓存，未命中时查 MySQL 并回填。
      * @param nickname 用户昵称。
      * @return 用户信息；数据库也未找到时返回空值。
-     * @throws chat2Data::Chat2DataException 参数、缓存格式或后端操作错误。
+     * @throws chat2Data::Chat2DataException JSON 解析或后端操作错误。
      */
     std::optional<UserInfo> getUserByNickname(const std::string& nickname);
 
@@ -137,7 +138,7 @@ private:
      * @brief 按邮箱读取旁路缓存，未命中时查 MySQL 并回填。
      * @param email 用户邮箱。
      * @return 用户信息；数据库也未找到时返回空值。
-     * @throws chat2Data::Chat2DataException 参数、缓存格式或后端操作错误。
+     * @throws chat2Data::Chat2DataException JSON 解析或后端操作错误。
      */
     std::optional<UserInfo> getUserByEmail(const std::string& email);
 

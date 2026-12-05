@@ -184,9 +184,10 @@ std::string UserBusiness::registerUser(const std::string& nickname, const std::s
     userInfo._email = email;
     userInfo._password = hashPassword(password);
     userInfo._status = UserStatus::OFFLINE;
-    //3.保存新用户到数据库，读取时再按旁路缓存策略回填
+    //3.保存新用户到数据库，提交成功后立即回填三个用户缓存入口
     // 数据库唯一约束是并发注册的最终裁决，预检查通过并不意味着后续写入一定成功。
     _userData->saveUser(userInfo);
+    _userData->updateUserCache(userInfo);
     INF("用户注册完成: userId={}", userInfo._userId);
     return userInfo._userId;
 }
@@ -256,7 +257,7 @@ std::string UserBusiness::verifyCodeLogin(const std::string& email, const std::s
                                           const std::string& codeId) {
     //1.校验邮箱、验证码格式及数据层依赖
     validateEmail(email);
-    if (!_verifyCodeData || verifyCode.size() != VERIFY_CODE_LENGTH
+    if (!_verifyCodeData || codeId.empty() || verifyCode.size() != VERIFY_CODE_LENGTH
         || !std::all_of(verifyCode.begin(), verifyCode.end(), [](unsigned char digit) {
             return digit >= '0' && digit <= '9';
         })) {
@@ -304,6 +305,9 @@ std::string UserBusiness::verifyCodeLogin(const std::string& email, const std::s
 }
 
 void UserBusiness::sessionLogin(const std::string& sessionId) {
+    if (sessionId.empty()) {
+        throw chat2Data::Chat2DataException(chat2Data::ErrorCode::USER_INVALID_ARGUMENT);
+    }
     //1.通过已有会话获取所属用户ID，会话缺失时由会话管理器抛出异常
     const auto userId = _sessionManager->getUserId(sessionId);
     //2.先查询用户缓存，未命中再查 MySQL 并回填
@@ -318,6 +322,9 @@ void UserBusiness::sessionLogin(const std::string& sessionId) {
 }
 
 void UserBusiness::logout(const std::string& sessionId) {
+    if (sessionId.empty()) {
+        throw chat2Data::Chat2DataException(chat2Data::ErrorCode::USER_INVALID_ARGUMENT);
+    }
     //1.通过会话获取用户ID
     std::string userId;
     try {
@@ -338,6 +345,9 @@ void UserBusiness::logout(const std::string& sessionId) {
 }
 
 PublicUserInfo UserBusiness::getUserInfo(const std::string& sessionId, const std::string& userId) {
+    if (sessionId.empty()) {
+        throw chat2Data::Chat2DataException(chat2Data::ErrorCode::USER_INVALID_ARGUMENT);
+    }
     //1.通过会话获取所属用户ID，检测是否访问本人信息
     const auto ownerId = _sessionManager->getUserId(sessionId);
     if (!userId.empty() && userId != ownerId) {
@@ -357,8 +367,11 @@ PublicUserInfo UserBusiness::getUserInfo(const std::string& sessionId, const std
 }
 
 bool UserBusiness::isSessionValid(const std::string& sessionId, std::string& userId) {
-    //1.清空输出，复用会话管理器检查会话存在性和用户在线状态
     userId.clear();
+    if (sessionId.empty()) {
+        throw chat2Data::Chat2DataException(chat2Data::ErrorCode::USER_INVALID_ARGUMENT);
+    }
+    //1.复用会话管理器检查会话存在性和用户在线状态
     if (!_sessionManager->isSessionValid(sessionId)) {
         return false;
     }

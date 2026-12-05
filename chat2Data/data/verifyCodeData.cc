@@ -21,12 +21,6 @@ VerifyCodeData::VerifyCodeData(std::shared_ptr<sw::redis::Redis> redis) : _redis
 void VerifyCodeData::saveVerifyCode(const VerifyCodeInfo& codeInfo) {
     // 这里只保存记录；六位数字正文、邮箱格式及 UUID 由业务层构造和校验。
     try {
-        if (codeInfo._codeId.empty() || codeInfo._code.empty() || codeInfo._email.empty()
-            || codeInfo._createdAt <= 0) {
-            ERR("{}", "验证码缓存参数无效");
-            throw chat2Data::Chat2DataException(chat2Data::ErrorCode::USER_INVALID_ARGUMENT);
-        }
-
         //1.生成缓存键，组织验证码信息。
         const std::string key = "verifyCode:" + codeInfo._codeId;
         Json::Value codeJson(Json::objectValue);
@@ -58,11 +52,6 @@ void VerifyCodeData::saveVerifyCode(const VerifyCodeInfo& codeInfo) {
 }
 
 std::optional<VerifyCodeInfo> VerifyCodeData::getVerifyCodeById(const std::string& codeId) {
-    if (codeId.empty()) {
-        ERR("{}", "验证码 ID 不能为空");
-        throw chat2Data::Chat2DataException(chat2Data::ErrorCode::USER_INVALID_ARGUMENT);
-    }
-
     try {
         //1.读取验证码记录，不存在或缓存已过期时返回空值
         const std::string key = "verifyCode:" + codeId;
@@ -71,26 +60,17 @@ std::optional<VerifyCodeInfo> VerifyCodeData::getVerifyCodeById(const std::strin
             return std::nullopt;
         }
 
-        //2.反序列化并检查字段类型，格式损坏不能视作缓存未命中
+        //2.使用脚手架接口反序列化缓存记录
         Json::Value codeJson;
         std::string error;
-        if (!bitejson::unserialize(*jsonStr, &codeJson, &error) || !codeJson.isObject()
-            || codeJson.size() != 4 || !codeJson["codeId"].isString() || !codeJson["code"].isString()
-            || !codeJson["email"].isString() || !codeJson["createdAt"].isInt64()) {
+        if (!bitejson::unserialize(*jsonStr, &codeJson, &error)) {
             ERR("{}", "验证码缓存格式无效");
             throw chat2Data::Chat2DataException(chat2Data::ErrorCode::USER_CACHE_FORMAT_ERROR);
         }
 
-        //3.校验 ID 绑定和必填值，createdAt 单位为 Unix 秒
-        if (codeJson["codeId"].asString() != codeId || codeJson["code"].asString().empty()
-            || codeJson["email"].asString().empty() || codeJson["createdAt"].asInt64() <= 0) {
-            ERR("{}", "验证码缓存格式无效");
-            throw chat2Data::Chat2DataException(chat2Data::ErrorCode::USER_CACHE_FORMAT_ERROR);
-        }
-
-        //4.逐字段构造验证码，五分钟有效期由业务层结合 createdAt 再校验
+        //3.按写入约定逐字段构造验证码，五分钟有效期由业务层结合 createdAt 再校验
         VerifyCodeInfo codeInfo;
-        codeInfo._codeId = codeId;
+        codeInfo._codeId = codeJson["codeId"].asString();
         codeInfo._code = codeJson["code"].asString();
         codeInfo._email = codeJson["email"].asString();
         codeInfo._createdAt = codeJson["createdAt"].asInt64();
@@ -103,13 +83,7 @@ std::optional<VerifyCodeInfo> VerifyCodeData::getVerifyCodeById(const std::strin
 
 bool VerifyCodeData::deleteVerifyCode(const std::string& codeId) {
     try {
-        //1.校验验证码 ID，拒绝无效参数后再访问 Redis
-        if (codeId.empty()) {
-            ERR("{}", "验证码 ID 不能为空");
-            throw chat2Data::Chat2DataException(chat2Data::ErrorCode::USER_INVALID_ARGUMENT);
-        }
-
-        //2.生成键并调用专用删除接口；返回实际删除数量，并发消费同一个键时只有一次能返回 1
+        //1.生成键并调用专用删除接口；返回实际删除数量，并发消费同一个键时只有一次能返回 1
         const std::string key = "verifyCode:" + codeId;
         const bool deleted = _redis->del(key) == 1;
         if (deleted) {
