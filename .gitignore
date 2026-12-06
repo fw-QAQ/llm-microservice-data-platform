@@ -40,3 +40,13 @@ compile_commands.json
 # 网关生命周期测试可执行文件。
 /chat2Data/test/svc_gatewayService/gatewayServerTest
 /chat2Data/test/svc_gatewayService/userService/gatewayUserServiceTest
+
+# 通知子服务测试可执行文件。
+/chat2Data/test/svc_notifyService/emailSender/emailSenderTest
+/chat2Data/test/svc_notifyService/emailWorker/emailWorkerTest
+/chat2Data/test/svc_notifyService/notifyBusiness/notifyBusinessTest
+/chat2Data/test/svc_notifyService/rpcImpl/rpcImplTest
+/chat2Data/test/svc_notifyService/rpcServer/rpcServerTest
+
+# 本机 SMTP 认证配置，不提交邮箱授权码。
+/chat2Data/svc_notifyService/mail.local.conf

@@ -19,8 +19,11 @@ TEST(ErrorHandlerTest, SuccessHasZeroCodeAndExpectedDescription) {
 }
 
 TEST(ErrorHandlerTest, UndefinedCodesHaveUnknownDescription) {
-    // 排除已定义的用户数据访问错误码，不能因落入服务区间而获得成功描述。
+    // 排除已定义的用户及通知错误码，不能因落入服务区间而获得成功描述。
     for (int value = 117; value <= 799; ++value) {
+        if (value >= 500 && value <= 505) {
+            continue;
+        }
         SCOPED_TRACE(value);
         EXPECT_EQ(error2String(static_cast<ErrorCode>(value)), "未知错误");
     }
@@ -79,6 +82,20 @@ TEST(ErrorHandlerTest, ServiceNamesIncludeBothRangeBoundaries) {
     }
 }
 
+TEST(ErrorHandlerTest, NotifyErrorsHaveDescriptionsAndServiceNames) {
+    const std::array<ErrorCode, 6> codes{{
+        ErrorCode::NOTIFY_INVALID_ARGUMENT, ErrorCode::NOTIFY_CURL_INIT_ERROR,
+        ErrorCode::NOTIFY_SEND_ERROR, ErrorCode::NOTIFY_WORKER_STOPPED,
+        ErrorCode::NOTIFY_QUEUE_FULL, ErrorCode::NOTIFY_BUSINESS_ERROR,
+    }};
+    for (const auto code : codes) {
+        EXPECT_EQ(getServiceName(code), "notifyService");
+        EXPECT_NE(error2String(code), "未知错误");
+        const Chat2DataException error(code);
+        EXPECT_EQ(std::string(error.what()), "[notifyService]: " + error2String(code));
+    }
+}
+
 TEST(ErrorHandlerTest, ValuesOutsideAllServiceRangesHaveUnknownService) {
     const std::array<int, 6> unknownCodes = {{
         std::numeric_limits<int>::min(), -1, 1, 99, 800, std::numeric_limits<int>::max(),
@@ -125,7 +142,7 @@ TEST(Chat2DataExceptionTest, FormatsMessagesForEveryService) {
         {200, "[fileService]: 未知错误"},
         {300, "[dbService]: 未知错误"},
         {400, "[excelService]: 未知错误"},
-        {500, "[notifyService]: 未知错误"},
+        {599, "[notifyService]: 未知错误"},
         {600, "[aiService]: 未知错误"},
         {700, "[gatewayService]: 未知错误"},
     }};

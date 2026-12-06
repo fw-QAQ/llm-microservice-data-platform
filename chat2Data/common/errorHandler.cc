@@ -32,6 +32,12 @@ std::string error2String(ErrorCode errorCode) {
         // 数据库子服务错误描述：300~399。
         // Excel 解析子服务错误描述：400~499。
         // 通知子服务错误描述：500~599。
+        {ErrorCode::NOTIFY_INVALID_ARGUMENT, "通知服务参数无效"},
+        {ErrorCode::NOTIFY_CURL_INIT_ERROR, "邮件全局环境初始化失败"},
+        {ErrorCode::NOTIFY_SEND_ERROR, "邮件投递失败"},
+        {ErrorCode::NOTIFY_WORKER_STOPPED, "邮件工作线程未启动或已停止"},
+        {ErrorCode::NOTIFY_QUEUE_FULL, "邮件任务队列已满"},
+        {ErrorCode::NOTIFY_BUSINESS_ERROR, "通知业务处理失败"},
         // AI 子服务错误描述：600~699。
         // 网关子服务错误描述：700~799。
     };

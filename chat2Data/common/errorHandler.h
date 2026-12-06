@@ -30,6 +30,12 @@ enum class ErrorCode : int {
     // 数据库子服务：300~399，命名格式 DB_xxx_xxx。
     // Excel 解析子服务：400~499，命名格式 EXCEL_xxx_xxx。
     // 通知子服务：500~599，命名格式 NOTIFY_xxx_xxx。
+    NOTIFY_INVALID_ARGUMENT = 500,  // SMTP 配置、组件依赖或队列容量无效。
+    NOTIFY_CURL_INIT_ERROR = 501,  // CURL 全局初始化失败。
+    NOTIFY_SEND_ERROR = 502,  // 异步 SMTP 投递失败，仅后台日志报告。
+    NOTIFY_WORKER_STOPPED = 503,  // 工作线程未启动或已停止接收。
+    NOTIFY_QUEUE_FULL = 504,  // 等待队列已满，任务未接收。
+    NOTIFY_BUSINESS_ERROR = 505,  // 未分类通知业务异常。
     // AI 子服务：600~699，命名格式 AI_xxx_xxx。
     // 网关子服务：700~799，命名格式 GATEWAY_xxx_xxx。
 };

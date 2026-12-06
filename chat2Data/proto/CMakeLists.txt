@@ -1,42 +1,64 @@
-cmake_minimum_required(VERSION 3.16)
+# CMake最小版本要求
+cmake_minimum_required(VERSION 3.10)
 
-# 允许从 proto 目录独立构建，也支持由项目根目录引入。
-if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
-    project(chat2DataProto LANGUAGES CXX)
-endif()
+# 项目名称
+project(userServiceProto)
 
+# 设置C++标准为C++17
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+# 查找protoc编译器
 find_package(Protobuf REQUIRED)
 
-# 按任务约定将生成代码写入 proto/protoCode，中间文件保留在构建目录。
-set(PROTO_CODE_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/protoCode")
+# 创建输出目录用于存放生成的C++代码文件
+set(PROTO_OUTPUT_DIR ${CMAKE_CURRENT_SOURCE_DIR}/protoCode)
+file(MAKE_DIRECTORY ${PROTO_OUTPUT_DIR})
+
+# 自动获取当前目录下所有的.proto文件
 file(GLOB PROTO_FILES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/*.proto")
-set(PROTO_SOURCES)
-set(PROTO_HEADERS)
-foreach(protoFile IN LISTS PROTO_FILES)
-    get_filename_component(protoName "${protoFile}" NAME_WE)
-    set(protoSource "${PROTO_CODE_DIRECTORY}/${protoName}.pb.cc")
-    set(protoHeader "${PROTO_CODE_DIRECTORY}/${protoName}.pb.h")
+
+# 存储所有生成的源文件和头文件
+set(PROTO_SOURCES "")
+set(PROTO_HEADERS "")
+set(PROTO_TARGETS "")
+
+# 遍历所有proto文件并生成代码
+foreach(PROTO_FILE ${PROTO_FILES})
+    get_filename_component(PROTO_NAME ${PROTO_FILE} NAME_WE)
+
+    set(PROTO_SRC "${PROTO_OUTPUT_DIR}/${PROTO_NAME}.pb.cc")
+    set(PROTO_HDR "${PROTO_OUTPUT_DIR}/${PROTO_NAME}.pb.h")
+
+    list(APPEND PROTO_SOURCES ${PROTO_SRC})
+    list(APPEND PROTO_HEADERS ${PROTO_HDR})
+    list(APPEND PROTO_TARGETS "generate_${PROTO_NAME}_proto")
+
     add_custom_command(
-        OUTPUT "${protoSource}" "${protoHeader}"
-        COMMAND ${CMAKE_COMMAND} -E make_directory "${PROTO_CODE_DIRECTORY}"
-        COMMAND protobuf::protoc
-            "--proto_path=${CMAKE_CURRENT_SOURCE_DIR}"
-            "--cpp_out=${PROTO_CODE_DIRECTORY}"
-            "${protoFile}"
-        # 任一协议变化时重新生成，以覆盖同目录协议之间的 import 依赖。
-        DEPENDS ${PROTO_FILES} protobuf::protoc
-        COMMENT "Generating C++ protocol for ${protoName}"
+        OUTPUT ${PROTO_SRC} ${PROTO_HDR}
+        COMMAND ${Protobuf_PROTOC_EXECUTABLE}
+                -I ${CMAKE_CURRENT_SOURCE_DIR}
+                --cpp_out=${PROTO_OUTPUT_DIR}
+                ${PROTO_FILE}
+        DEPENDS ${PROTO_FILE}
+        COMMENT "Generating C++ code from ${PROTO_NAME}.proto"
         VERBATIM
     )
-    list(APPEND PROTO_SOURCES "${protoSource}")
-    list(APPEND PROTO_HEADERS "${protoHeader}")
+
+    add_custom_target(generate_${PROTO_NAME}_proto ALL
+        DEPENDS ${PROTO_SRC} ${PROTO_HDR}
+    )
 endforeach()
 
-add_custom_target(chat2_data_proto_codegen DEPENDS ${PROTO_SOURCES} ${PROTO_HEADERS})
+# 添加protoCode目录到include路径
+include_directories(${PROTO_OUTPUT_DIR})
+
+# 保留各协议独立生成目标，同时恢复服务和测试共用的代码生成及链接入口。
+add_custom_target(chat2_data_proto_codegen DEPENDS ${PROTO_TARGETS})
 add_library(chat2_data_proto STATIC ${PROTO_SOURCES} ${PROTO_HEADERS})
 add_library(chat2Data::proto ALIAS chat2_data_proto)
 add_dependencies(chat2_data_proto chat2_data_proto_codegen)
 target_compile_features(chat2_data_proto PUBLIC cxx_std_17)
 set_target_properties(chat2_data_proto PROPERTIES CXX_EXTENSIONS OFF)
-target_include_directories(chat2_data_proto PUBLIC "${PROTO_CODE_DIRECTORY}")
+target_include_directories(chat2_data_proto PUBLIC "${PROTO_OUTPUT_DIR}")
 target_link_libraries(chat2_data_proto PUBLIC protobuf::libprotobuf)
