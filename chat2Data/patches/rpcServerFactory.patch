@@ -1,0 +1,90 @@
+--- a/source/rpc.cc
++++ b/source/rpc.cc
+@@ -1,4 +1,5 @@
+ #include "rpc.h"
++#include "log.h"
+ #include <brpc/callback.h>
+ #include <brpc/channel.h>
+ #include <memory>
+@@ -184,26 +185,32 @@
+ 
+ std::shared_ptr<brpc::Server> RpcServerFactory::create(
+     int port,
+-    google::protobuf::Service* svc)
+-{
+-
+-    brpc::ServerOptions opt;
+-    opt.idle_timeout_sec = -1;
+-    std::shared_ptr<brpc::Server> sev =std::make_shared<brpc::Server>();
+-    
+-    if (sev->AddService(
+-            svc,
+-            brpc::SERVER_OWNS_SERVICE) != 0)
+-    {
+-        std::cerr << "add service failed!\n";
+-        return  nullptr;
+-    }
+-    if (sev->Start(port,&opt) !=0)
+-    {
+-        std::cerr << "Fail to start EchoServer\n";
+-        return nullptr;
+-    }
+-    return sev;
+-}
+-
+-} // namespace biterpc
+\ No newline at end of file
++    google::protobuf::Service* svc) {
++    //1.立即接管调用方用 new 创建的接口，绑定前的失败或异常也能回收
++    std::unique_ptr<google::protobuf::Service> service(svc);
++    if (!service) {
++        return nullptr;
++    }
++    auto server = std::make_shared<brpc::Server>();
++    if (server->AddService(service.get(), brpc::SERVER_OWNS_SERVICE) != 0) {
++        ERR("绑定 RPC 接口失败: port={}", port);
++        return nullptr;
++    }
++    // AddService 成功后由 brpc 拥有接口，解除临时所有权，避免重复删除。
++    service.release();
++
++    //2.统一通用选项；从已有配置复制以复用服务器持有的消息工厂
++    brpc::ServerOptions options(server->options());
++    options.idle_timeout_sec = -1;
++    options.has_builtin_services = false;
++    options.num_threads = 0;
++    if (server->Start(port, &options) != 0) {
++        ERR("启动 RPC 监听失败: port={}", port);
++        return nullptr;
++    }
++
++    //3.返回已监听的服务器，接口随服务器销毁；业务层负责在销毁前停止并等待在途 RPC
++    return server;
++}
++
++} // namespace biterpc
+--- a/source/rpc.h
++++ b/source/rpc.h
+@@ -119,12 +119,18 @@
+ class RpcServerFactory
+ {
+ public:
+-    // 创建并启动 RPC Server
+-    // 约定：Service 必须使用 new 创建
++    /**
++     * @brief 绑定接口并启动 RPC 监听，通用选项在工厂内统一设置。
++     * @param port 监听端口，0 由系统分配。
++     * @param svc 用 new 创建的接口；调用后始终由工厂或 brpc 回收，调用方不能再 delete。
++     * @return 成功返回已监听服务器，空接口、绑定或监听失败返回 nullptr。
++     * @throws std::exception 组件创建异常；接口仍会回收。调用前须初始化 bitelog。
++     * @note 服务器拥有接口；关闭前调用方须 Stop/Join 等待在途请求结束。
++     */
+     static std::shared_ptr<brpc::Server> create(
+         int port,
+         google::protobuf::Service* svc
+     );
+ };
+ 
+-} // namespace biterpc
+\ No newline at end of file
++} // namespace biterpc

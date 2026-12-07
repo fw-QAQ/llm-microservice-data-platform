@@ -19,9 +19,9 @@ TEST(ErrorHandlerTest, SuccessHasZeroCodeAndExpectedDescription) {
 }
 
 TEST(ErrorHandlerTest, UndefinedCodesHaveUnknownDescription) {
-    // 排除已定义的用户及通知错误码，不能因落入服务区间而获得成功描述。
+    // 排除已定义的用户、Excel 及通知错误码，不能因落入服务区间而获得成功描述。
     for (int value = 117; value <= 799; ++value) {
-        if (value >= 500 && value <= 505) {
+        if ((value >= 400 && value <= 408) || (value >= 500 && value <= 505)) {
             continue;
         }
         SCOPED_TRACE(value);
@@ -96,6 +96,22 @@ TEST(ErrorHandlerTest, NotifyErrorsHaveDescriptionsAndServiceNames) {
     }
 }
 
+TEST(ErrorHandlerTest, ExcelErrorsHaveDescriptionsAndServiceNames) {
+    const std::array<ErrorCode, 9> codes = {{
+        ErrorCode::EXCEL_INVALID_ARGUMENT, ErrorCode::EXCEL_FILE_OPEN_ERROR,
+        ErrorCode::EXCEL_WORKSHEET_NOT_FOUND, ErrorCode::EXCEL_PARSE_ERROR,
+        ErrorCode::EXCEL_RPC_START_ERROR, ErrorCode::EXCEL_REGISTER_ERROR,
+        ErrorCode::EXCEL_BUSINESS_ERROR, ErrorCode::EXCEL_SERVER_NOT_RUNNING,
+        ErrorCode::EXCEL_TEMP_FILE_ERROR,
+    }};
+    for (const auto code : codes) {
+        EXPECT_EQ(getServiceName(code), "excelService");
+        EXPECT_NE(error2String(code), "未知错误");
+        const Chat2DataException error(code);
+        EXPECT_EQ(std::string(error.what()), "[excelService]: " + error2String(code));
+    }
+}
+
 TEST(ErrorHandlerTest, ValuesOutsideAllServiceRangesHaveUnknownService) {
     const std::array<int, 6> unknownCodes = {{
         std::numeric_limits<int>::min(), -1, 1, 99, 800, std::numeric_limits<int>::max(),
@@ -141,7 +157,7 @@ TEST(Chat2DataExceptionTest, FormatsMessagesForEveryService) {
         {199, "[userService]: 未知错误"},
         {200, "[fileService]: 未知错误"},
         {300, "[dbService]: 未知错误"},
-        {400, "[excelService]: 未知错误"},
+        {400, "[excelService]: Excel解析服务参数无效"},
         {599, "[notifyService]: 未知错误"},
         {600, "[aiService]: 未知错误"},
         {700, "[gatewayService]: 未知错误"},
@@ -171,12 +187,12 @@ TEST(Chat2DataExceptionTest, CanBeCaughtAsStandardException) {
 TEST(Chat2DataExceptionTest, CopyRetainsMessageAfterOriginalIsDestroyed) {
     std::unique_ptr<Chat2DataException> copy;
     {
-        const Chat2DataException original(static_cast<ErrorCode>(400));
+        const Chat2DataException original(ErrorCode::EXCEL_INVALID_ARGUMENT);
         copy = std::make_unique<Chat2DataException>(original);
         EXPECT_STREQ(copy->what(), original.what());
     }
-    EXPECT_STREQ(copy->what(), "[excelService]: 未知错误");
-    EXPECT_EQ(copy->getErrorCode(), static_cast<ErrorCode>(400));
+    EXPECT_STREQ(copy->what(), "[excelService]: Excel解析服务参数无效");
+    EXPECT_EQ(copy->getErrorCode(), ErrorCode::EXCEL_INVALID_ARGUMENT);
 }
 
 TEST(Chat2DataExceptionTest, RepeatedWhatCallsKeepMessagePointerValid) {

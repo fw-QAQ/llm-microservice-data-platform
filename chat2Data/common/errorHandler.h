@@ -29,6 +29,15 @@ enum class ErrorCode : int {
     // 文件子服务：200~299，命名格式 FILE_xxx_xxx。
     // 数据库子服务：300~399，命名格式 DB_xxx_xxx。
     // Excel 解析子服务：400~499，命名格式 EXCEL_xxx_xxx。
+    EXCEL_INVALID_ARGUMENT = 400,  // 文件路径、工作表名称、依赖或监听端口无效。
+    EXCEL_FILE_OPEN_ERROR = 401,  // 本地文件不存在、不可读或不是有效工作簿。
+    EXCEL_WORKSHEET_NOT_FOUND = 402,  // 请求的 worksheet 不存在。
+    EXCEL_PARSE_ERROR = 403,  // 工作表读取、单元格转换或类型分析失败。
+    EXCEL_RPC_START_ERROR = 404,  // RPC 接口绑定或监听启动失败。
+    EXCEL_REGISTER_ERROR = 405,  // 向注册中心登记失败。
+    EXCEL_BUSINESS_ERROR = 406,  // 未分类 Excel 业务异常。
+    EXCEL_SERVER_NOT_RUNNING = 407,  // 服务器尚未完成构建或已停止。
+    EXCEL_TEMP_FILE_ERROR = 408,  // 本机临时目录创建、文件写入或清理失败。
     // 通知子服务：500~599，命名格式 NOTIFY_xxx_xxx。
     NOTIFY_INVALID_ARGUMENT = 500,  // SMTP 配置、组件依赖或队列容量无效。
     NOTIFY_CURL_INIT_ERROR = 501,  // CURL 全局初始化失败。

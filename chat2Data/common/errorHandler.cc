@@ -31,6 +31,15 @@ std::string error2String(ErrorCode errorCode) {
         // 文件子服务错误描述：200~299。
         // 数据库子服务错误描述：300~399。
         // Excel 解析子服务错误描述：400~499。
+        {ErrorCode::EXCEL_INVALID_ARGUMENT, "Excel解析服务参数无效"},
+        {ErrorCode::EXCEL_FILE_OPEN_ERROR, "Excel文件打开失败"},
+        {ErrorCode::EXCEL_WORKSHEET_NOT_FOUND, "Excel工作表不存在"},
+        {ErrorCode::EXCEL_PARSE_ERROR, "Excel工作表解析失败"},
+        {ErrorCode::EXCEL_RPC_START_ERROR, "Excel解析RPC启动失败"},
+        {ErrorCode::EXCEL_REGISTER_ERROR, "Excel解析服务注册失败"},
+        {ErrorCode::EXCEL_BUSINESS_ERROR, "Excel解析业务处理失败"},
+        {ErrorCode::EXCEL_SERVER_NOT_RUNNING, "Excel解析服务器未运行"},
+        {ErrorCode::EXCEL_TEMP_FILE_ERROR, "Excel临时文件操作失败"},
         // 通知子服务错误描述：500~599。
         {ErrorCode::NOTIFY_INVALID_ARGUMENT, "通知服务参数无效"},
         {ErrorCode::NOTIFY_CURL_INIT_ERROR, "邮件全局环境初始化失败"},

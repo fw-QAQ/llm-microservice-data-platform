@@ -50,3 +50,10 @@ compile_commands.json
 
 # 本机 SMTP 认证配置，不提交邮箱授权码。
 /chat2Data/svc_notifyService/mail.local.conf
+
+# Excel 解析子服务测试可执行文件。
+/chat2Data/test/svc_excelParserService/excelParser/excelParserTest
+/chat2Data/test/svc_excelParserService/excelParserBusiness/excelParserBusinessTest
+/chat2Data/test/svc_excelParserService/rpcImpl/rpcImplTest
+/chat2Data/test/svc_excelParserService/rpcServer/rpcServerTest
+/chat2Data/test/other/rpcFactory/rpcFactoryTest
