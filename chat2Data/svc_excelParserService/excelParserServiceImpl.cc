@@ -29,7 +29,7 @@ void ExcelParserServiceImpl::GetWorksheets(google::protobuf::RpcController*,
     chat2Data::ErrorCode errorCode = chat2Data::ErrorCode::SUCCESS;
     try {
         //2.不重复校验业务参数，直接调用业务对象获取完整结果
-        auto worksheetNames = _excelParserBusiness->getWorksheets(request->fdfs_file_id(), request->file_content());
+        auto worksheetNames = _excelParserBusiness->getWorksheets(request->fdfs_file_id());
         for (auto& name : worksheetNames) {
             *response->add_worksheets() = std::move(name);
         }
@@ -61,7 +61,7 @@ void ExcelParserServiceImpl::ParseExcel(google::protobuf::RpcController*,
     try {
         //2.只做协议转换，空列表语义和参数检查交给业务调用链
         const std::vector<std::string> names(request->worksheets().begin(), request->worksheets().end());
-        auto worksheets = _excelParserBusiness->parseExcel(request->fdfs_file_id(), request->file_content(), names);
+        auto worksheets = _excelParserBusiness->parseExcel(request->fdfs_file_id(), names);
         for (auto& worksheet : worksheets) {
             // Swap 将已完成的 Proto 数据交给响应，不再复制整张工作表。
             response->add_worksheets()->Swap(&worksheet);

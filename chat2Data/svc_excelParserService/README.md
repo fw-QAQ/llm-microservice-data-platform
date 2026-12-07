@@ -1,15 +1,13 @@
 # Excel 解析子服务
 
 内部文件子服务通过 `ExcelParserService.GetWorksheets` 和 `ExcelParserService.ParseExcel`
-解析 `.xlsx` 工作簿。协议为 `proto/excelParseService.proto`，两个请求都传入
-`fdfs_file_id`（FastDFS 存储 ID）和 `file_content`（`bytes` 原始文件内容），
-列与单元格消息仍为 `ProtoColumnInfo`、`ProtoCellData`。
-文件子服务负责上传、下载、权限校验以及保证 ID 与内容一致；Excel 服务仅把收到的内容落到本机临时文件，
-解析后清理，不初始化 FastDFS、不查询远端文件，也不要求与文件子服务共享磁盘。
+解析 `.xlsx` 工作簿。请求传入 `fdfs_file_id`（FastDFS 存储 ID），Excel 业务层使用脚手架
+`FDFSClient::download_to_file()` 下载到本机临时文件，解析后清理；服务之间无需共享挂载。
+文件子服务负责上传文件和权限校验，Excel 服务负责本次解析所需的下载。
 
-原 `file_path = 2` 直接改名为 `fdfs_file_id = 2`；`file_content` 为新增字段，
-在 GetWorksheetsRequest 中编号为 3，在 ParseExcelRequest 中编号为 4。
-调用方须重新生成 Proto 并改传 ID 和内容。只传 ID 时返回参数错误。
+协议为 `proto/excelParseService.proto`，原 `file_path = 2` 直接改名为 `fdfs_file_id = 2`，
+ParseExcelRequest 保留 `worksheets = 3`，不传文件内容。
+列与单元格消息仍为 `ProtoColumnInfo`、`ProtoCellData`；调用方须重新生成 Proto。
 
 ## 类与调用顺序
 
@@ -19,14 +17,18 @@
 - `ExcelParserBusiness` 在构造函数中创建自己的解析器，构建器不再创建或注入解析器。
   内部使用 `unique_ptr` 独占解析器，随业务对象一起释放。
   `ExcelParser` 每次调用独占文档，多工作表解析只打开一次文件，不保存共享工作簿。
-- `ExcelParserBusiness::saveFile()` 统一检查非空 ID、非空内容，按二进制写入临时文件，保留文件中的 NUL。
-  `TemporaryExcelFile` 为每次调用创建独立 UUID 目录，同一 ID 的并发解析互不覆盖；
-  成功时显式清理，写入或解析异常时由析构清理。只删除本次请求目录，保留临时根目录。
-  目录创建、写入或显式清理失败返回错误码 `408`，异常清理失败会记录日志。
+- `ExcelParserBusiness::getWorksheets()` / `parseExcel()` 按“检查 ID → 准备 UUID 文件名 →
+  SDK 下载 → 解析 → 删除临时文件”顺序实现；异常时在 catch 中清理本次文件后原样重抛。
+  同一 ID 的并发调用使用不同文件名，保留临时根目录，不增加临时文件管理类。
+  下载失败返回 `401`；临时目录准备或删除失败返回 `408`。
+- `ExcelParserServerBuilder::setFastDFSConfig()` 保存 Tracker 与超时配置，`build()` 在监听前初始化客户端；
+  `main.cc` 只组织配置，不直接调用 FastDFS 初始化接口。
+  每个进程构建一个 Excel 服务器，独占脚手架的全局 FastDFS 客户端；退出时先等待在途 RPC，
+  再释放接口、业务和注册续租，最后销毁客户端。直接调用业务层的宿主须自行初始化和销毁客户端。
 - `parseCell()` 统一处理表头和数据单元格，列类型推断复用已经读取的数据，不重复访问单元格。
 - `openDocument()` 复用 OpenXLSX 已使用的 miniz 先检查 ZIP 目录和条目头，规避当前 Zippy 后端
   在损坏 ZIP 打开失败时遗留输入缓冲的问题；文件在调用期间须保持不变。
-- `ExcelParserBusiness::parseExcel()` 逐字段组织协议对象，将字符串移入 Proto。
+- `ExcelParserBusiness::convertToProtoWorksheetData()` 逐字段组织协议对象，将字符串移入 Proto。
 - RPC 接口回显 `request_id`，成功返回零错误码和空错误描述，失败不返回部分工作表。
 - 构建器用 `new` 创建 RPC 接口并立即交给 `biterpc::RpcServerFactory::create()`；工厂统一绑定和监听。
   接口由 brpc 拥有，成员中的接口指针与服务器共享控制块，不单独删除接口。
@@ -57,16 +59,19 @@
 ```bash
 cmake -S . -B build/excelRelease -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
 cmake --build build/excelRelease --target excel_parser_service --parallel 2
-./build/excelRelease/svc_excelParserService/excelParserService
+./build/excelRelease/svc_excelParserService/excelParserService --conf=svc_excelParserService/chat2Data.conf
 ```
 
 正式程序由本目录的 `main.cc` 构建，默认监听 `9003`，注册名称为 `ExcelParserService`，
 公布地址为 `172.18.0.2:9003`，注册中心为 `http://dev-etcd:2379`。
 注册中心须提前可用；脚手架当前的服务注册接口会等待 Etcd 连接。
-可通过 `--excel_port`、`--excel_service`、`--excel_addr`、`--registry_addr` 覆盖配置，
+可通过 `--listen_port`、`--service_name`、`--service_addr`、`--etcd_addr` 覆盖配置，
 日志参数沿用 `--log_async`、`--log_level`、`--log_format`、`--log_path`。
 `--excel_temp_dir` 可设置本机临时根目录；默认使用系统临时目录下的 `chat2DataExcelParser`，
-文件位于 `<根目录>/<请求UUID>/workbook.xlsx`，目录在收到请求时创建。无需 FastDFS tracker 配置。
+文件名为 `excel_temp_<UUID>.xlsx`，根目录在收到请求时创建。
+`--fdfs_trackers` 配置 Tracker 地址，多个地址用逗号分隔，默认 `dev-tracker:22122`；
+`--fdfs_connect_timeout`、`--fdfs_network_timeout` 均以秒为单位，默认 30。
+`--conf` 可选，使用 gflags 配置文件格式，命令行参数优先；示例为本目录的 `chat2Data.conf`。
 SIGINT/SIGTERM 由主线程处理，等待在途解析后退出。
 
 ZIP 检查直接链接 OpenXLSX 已有的 miniz 目标。CMake 优先查找安装的 miniz 头文件，当前环境
@@ -82,9 +87,11 @@ cmake --build build/excelRelease --target \
 ctest --test-dir build/excelRelease -R 'chat2_data_(excel_.*|error_handler)_test' --output-on-failure
 ```
 
-测试运行时生成独立临时工作簿；真实 RPC 测试需要 Etcd，可设置 `ETCD_TEST_ENDPOINT`。
-覆盖内容独立传输、调用方原文件已删除、同一 ID 并发、无效内容和参数、临时根目录不可用及成功/异常清理。
-测试使用关联 ID 和内存中的工作簿，不连接 FastDFS，也不运行文件子服务或数据库测试。
+测试运行时生成独立临时工作簿。业务及 RPC 测试需要真实 FastDFS（Tracker 和 Storage），
+可设置 `FDFS_TEST_TRACKER`，默认 `dev-tracker:22122`；真实服务器测试还需要 Etcd，
+可设置 `ETCD_TEST_ENDPOINT`。样例由测试自行上传，仅删除本次测试创建的远端文件。
+覆盖按 ID 下载、调用方原文件已删除、同一 ID 并发、无效工作簿、下载失败、参数错误、
+临时根目录不可用及成功/异常清理。不运行文件子服务或数据库测试。
 测试二进制输出到 `test/svc_excelParserService` 各功能目录，编译中间文件留在构建目录。
 当前安装的 brpc 在正常关停或端口冲突的服务器测试中仍有线程局部数据池的 LSan 报告，
 详见 `patches/README.md`。解析、业务和 RPC 接口可单独运行内存检查，

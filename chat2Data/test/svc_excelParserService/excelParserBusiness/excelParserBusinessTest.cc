@@ -10,10 +10,10 @@ namespace excelParserService {
 namespace test {
 namespace {
 
-TEST_F(WorkbookTest, BuildsStructuredProtoAndCountsOnlyDataRows) {
+TEST_F(FastDfsWorkbookTest, BuildsStructuredProtoAndCountsOnlyDataRows) {
     ExcelParserBusiness business;
-    EXPECT_EQ(business.getWorksheets(_fdfsFileId, _fileContent), (std::vector<std::string>{"数据", "空表"}));
-    const auto result = business.parseExcel(_fdfsFileId, _fileContent, {"数据", "空表"});
+    EXPECT_EQ(business.getWorksheets(_fdfsFileId), (std::vector<std::string>{"数据", "空表"}));
+    const auto result = business.parseExcel(_fdfsFileId, {"数据", "空表"});
     ASSERT_EQ(result.size(), 2U);
     const auto& sheet = result[0];
     EXPECT_EQ(sheet.name(), "数据");
@@ -37,81 +37,85 @@ TEST_F(WorkbookTest, BuildsStructuredProtoAndCountsOnlyDataRows) {
     EXPECT_EQ(result[1].rows_size(), 0);
 }
 
-TEST_F(WorkbookTest, ParsesAllSheetsOrKeepsRequestedOrder) {
+TEST_F(FastDfsWorkbookTest, ParsesAllSheetsOrKeepsRequestedOrder) {
     ExcelParserBusiness business;
-    const auto all = business.parseExcel(_fdfsFileId, _fileContent, {});
+    const auto all = business.parseExcel(_fdfsFileId, {});
     ASSERT_EQ(all.size(), 2U);
     EXPECT_EQ(all[0].name(), "数据");
     EXPECT_EQ(all[1].name(), "空表");
-    const auto ordered = business.parseExcel(_fdfsFileId, _fileContent, {"空表", "数据", "空表"});
+    const auto ordered = business.parseExcel(_fdfsFileId, {"空表", "数据", "空表"});
     ASSERT_EQ(ordered.size(), 3U);
     EXPECT_EQ(ordered[0].name(), "空表");
     EXPECT_EQ(ordered[1].name(), "数据");
     EXPECT_EQ(ordered[2].name(), "空表");
 }
 
-TEST_F(WorkbookTest, PreservesParserErrorsWithInternallyCreatedParser) {
+TEST_F(FastDfsWorkbookTest, PreservesParserErrorsWithInternallyCreatedParser) {
     ExcelParserBusiness business;
-    expectError([&] { business.getWorksheets("", _fileContent); }, chat2Data::ErrorCode::EXCEL_INVALID_ARGUMENT);
-    expectError([&] { business.parseExcel(_fdfsFileId, _fileContent, {"不存在"}); },
+    expectError([&] { business.getWorksheets(""); }, chat2Data::ErrorCode::EXCEL_INVALID_ARGUMENT);
+    expectError([&] { business.parseExcel(_fdfsFileId, {"不存在"}); },
         chat2Data::ErrorCode::EXCEL_WORKSHEET_NOT_FOUND);
-    expectError([&] { business.parseExcel(_fdfsFileId, "not a zip", {}); },
+    expectError([&] { business.parseExcel("group1/M00/00/00/missing.xlsx", {}); },
         chat2Data::ErrorCode::EXCEL_FILE_OPEN_ERROR);
 }
 
-TEST_F(WorkbookTest, ParsesReceivedContentAfterCallerFileWasDeletedAndCleansTemporaryFiles) {
+TEST_F(FastDfsWorkbookTest, DownloadsByIdAfterCallerFileWasDeletedAndCleansTemporaryFiles) {
     const std::string tempRoot = _directory + "/requests";
     ExcelParserBusiness business(tempRoot);
     ASSERT_TRUE(std::filesystem::remove(_filePath));
-    EXPECT_EQ(business.getWorksheets(_fdfsFileId, _fileContent).size(), 2U);
+    EXPECT_EQ(business.getWorksheets(_fdfsFileId).size(), 2U);
     EXPECT_TRUE(std::filesystem::is_empty(tempRoot));
-    const auto result = business.parseExcel(_fdfsFileId, _fileContent, {"数据"});
+    const auto result = business.parseExcel(_fdfsFileId, {"数据"});
     ASSERT_EQ(result.size(), 1U);
     EXPECT_EQ(result[0].total_rows(), 3);
     EXPECT_TRUE(std::filesystem::is_empty(tempRoot));
 }
 
-TEST_F(WorkbookTest, CleansTemporaryFilesOnParsingFailures) {
+TEST_F(FastDfsWorkbookTest, CleansTemporaryFilesOnParsingFailures) {
     const std::string tempRoot = _directory + "/requests";
     ExcelParserBusiness business(tempRoot);
-    expectError([&] { business.parseExcel(_fdfsFileId, _fileContent, {"不存在"}); },
-        chat2Data::ErrorCode::EXCEL_WORKSHEET_NOT_FOUND);
-    EXPECT_TRUE(std::filesystem::is_empty(tempRoot));
-    expectError([&] { business.getWorksheets(_fdfsFileId, "invalid zip"); },
+    expectError([&] { business.getWorksheets("group1/M00/00/00/missing.xlsx"); },
         chat2Data::ErrorCode::EXCEL_FILE_OPEN_ERROR);
     EXPECT_TRUE(std::filesystem::is_empty(tempRoot));
-    expectError([&] { business.parseExcel(_fdfsFileId, "PK\x03\x04", {}); },
+    expectError([&] { business.parseExcel(_fdfsFileId, {"不存在"}); },
+        chat2Data::ErrorCode::EXCEL_WORKSHEET_NOT_FOUND);
+    EXPECT_TRUE(std::filesystem::is_empty(tempRoot));
+    FastDfsFile invalidZip("invalid zip");
+    expectError([&] { business.getWorksheets(invalidZip.getId()); },
+        chat2Data::ErrorCode::EXCEL_FILE_OPEN_ERROR);
+    EXPECT_TRUE(std::filesystem::is_empty(tempRoot));
+    FastDfsFile truncatedZip("PK\x03\x04");
+    expectError([&] { business.parseExcel(truncatedZip.getId(), {}); },
         chat2Data::ErrorCode::EXCEL_FILE_OPEN_ERROR);
     EXPECT_TRUE(std::filesystem::is_empty(tempRoot));
 }
 
-TEST_F(WorkbookTest, RejectsEmptyContentAndInvalidIdsBeforeCreatingAnyFiles) {
+TEST_F(FastDfsWorkbookTest, RejectsEmptyAndInvalidIdsBeforeCreatingAnyFiles) {
     const std::string tempRoot = _directory + "/requests";
     ExcelParserBusiness business(tempRoot);
-    expectError([&] { business.parseExcel("", _fileContent, {}); }, chat2Data::ErrorCode::EXCEL_INVALID_ARGUMENT);
-    expectError([&] { business.parseExcel(_fdfsFileId, "", {}); }, chat2Data::ErrorCode::EXCEL_INVALID_ARGUMENT);
-    expectError([&] { business.getWorksheets(std::string("id\0suffix", 9), _fileContent); },
+    expectError([&] { business.parseExcel("", {}); }, chat2Data::ErrorCode::EXCEL_INVALID_ARGUMENT);
+    expectError([&] { business.getWorksheets(std::string("id\0suffix", 9)); },
         chat2Data::ErrorCode::EXCEL_INVALID_ARGUMENT);
     EXPECT_FALSE(std::filesystem::exists(tempRoot));
 }
 
-TEST_F(WorkbookTest, ReportsUnusableTemporaryRootWithoutChangingExistingFiles) {
+TEST_F(FastDfsWorkbookTest, ReportsUnusableTemporaryRootWithoutChangingExistingFiles) {
     const std::string tempRoot = _directory + "/rootIsFile";
     std::ofstream(tempRoot) << "keep this file";
     ExcelParserBusiness business(tempRoot);
-    expectError([&] { business.getWorksheets(_fdfsFileId, _fileContent); },
+    expectError([&] { business.getWorksheets(_fdfsFileId); },
         chat2Data::ErrorCode::EXCEL_TEMP_FILE_ERROR);
     EXPECT_TRUE(std::filesystem::is_regular_file(tempRoot));
     EXPECT_EQ(std::filesystem::file_size(tempRoot), 14U);
 }
 
-TEST_F(WorkbookTest, ConcurrentRequestsForSameIdHaveIndependentFilesAndLeaveNoRequestDirectories) {
+TEST_F(FastDfsWorkbookTest, ConcurrentRequestsForSameIdHaveIndependentFilesAndLeaveNoRequestDirectories) {
     const std::string tempRoot = _directory + "/requests";
     ExcelParserBusiness business(tempRoot);
     std::vector<std::future<int>> requests;
     for (int index = 0; index < 4; ++index) {
         requests.push_back(std::async(std::launch::async, [&] {
-            const auto result = business.parseExcel(_fdfsFileId, _fileContent, {"数据"});
+            const auto result = business.parseExcel(_fdfsFileId, {"数据"});
             return result[0].total_rows();
         }));
     }
@@ -129,10 +133,8 @@ TEST_F(WorkbookTest, ProtocolMatchesApprovedNamesAndFieldNumbers) {
     EXPECT_EQ(parseField.number(), 2);
     EXPECT_EQ(rpc::GetWorksheetsRequest::descriptor()->FindFieldByName("file_path"), nullptr);
     EXPECT_EQ(rpc::ParseExcelRequest::descriptor()->FindFieldByName("file_path"), nullptr);
-    EXPECT_EQ(rpc::GetWorksheetsRequest::descriptor()->FindFieldByName("file_content")->type(),
-        google::protobuf::FieldDescriptor::TYPE_BYTES);
-    EXPECT_EQ(rpc::ParseExcelRequest::descriptor()->FindFieldByName("file_content")->type(),
-        google::protobuf::FieldDescriptor::TYPE_BYTES);
+    EXPECT_EQ(rpc::GetWorksheetsRequest::descriptor()->FindFieldByName("file_content"), nullptr);
+    EXPECT_EQ(rpc::ParseExcelRequest::descriptor()->FindFieldByName("file_content"), nullptr);
     EXPECT_EQ(rpc::ProtoColumnInfo::descriptor()->full_name(), "chat2Data.excelParseService.ProtoColumnInfo");
     EXPECT_EQ(rpc::ProtoCellData::descriptor()->full_name(), "chat2Data.excelParseService.ProtoCellData");
 }

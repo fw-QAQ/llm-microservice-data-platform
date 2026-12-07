@@ -5,8 +5,7 @@ option cc_generic_services = true;
 //////////////////////// 获取工作表列表 ////////////////////////
 message GetWorksheetsRequest {
   string request_id = 1;           // 请求ID
-  string fdfs_file_id = 2;         // FastDFS存储ID，用于关联结果；文件服务保证与内容一致
-  bytes file_content = 3;          // 文件服务取得的xlsx原始二进制内容
+  string fdfs_file_id = 2;         // FastDFS存储ID
 }
 
 message GetWorksheetsResponse {
@@ -21,7 +20,6 @@ message ParseExcelRequest {
   string request_id = 1;           // 请求ID
   string fdfs_file_id = 2;         // FastDFS存储ID
   repeated string worksheets = 3;  // 工作表列表
-  bytes file_content = 4;          // xlsx原始二进制内容
 }
 
 //////////////////////// 解析 Excel 文件 ////////////////////////

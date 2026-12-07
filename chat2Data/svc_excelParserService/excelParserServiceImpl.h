@@ -17,7 +17,7 @@ public:
 
     // 指针仅按 Proto 固定签名借用，不持有或释放；框架保证请求和响应非空。
     // request_id 原样回显；done 允许为空，ClosureGuard 在全部路径恰好完成一次。
-    // ID 和内容由业务层校验，工作表名称由解析器校验；失败清空结果，成功时 error_msg 为空。
+    // ID 由业务层校验，工作表名称由解析器校验；失败清空结果，成功时 error_msg 为空。
 
     /** @brief 返回 worksheet 名称；项目异常保留错误码，未知异常转为 EXCEL_BUSINESS_ERROR。 */
     void GetWorksheets(google::protobuf::RpcController* controller,

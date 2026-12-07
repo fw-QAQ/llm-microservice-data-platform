@@ -33,7 +33,7 @@ target_link_libraries(chat2_data_excel_parser PUBLIC
     chat2Data::common OpenXLSX::OpenXLSX bite_scaffold::bite_scaffold)
 target_link_libraries(chat2_data_excel_parser PRIVATE OpenXLSX::miniz)
 
-add_library(chat2_data_excel_business STATIC excelParserBusiness.cc temporaryExcelFile.cc)
+add_library(chat2_data_excel_business STATIC excelParserBusiness.cc)
 add_library(chat2Data::excelBusiness ALIAS chat2_data_excel_business)
 add_dependencies(chat2_data_excel_business chat2_data_proto_codegen)
 target_link_libraries(chat2_data_excel_business PUBLIC chat2Data::excelParser chat2Data::proto)

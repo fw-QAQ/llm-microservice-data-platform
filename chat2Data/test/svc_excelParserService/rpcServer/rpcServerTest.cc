@@ -34,7 +34,7 @@ TEST_F(WorkbookTest, RollsBackPortConflictBeforeContactingRegistry) {
     boost::asio::ip::tcp::acceptor occupied(context,
         boost::asio::ip::tcp::endpoint(boost::asio::ip::address_v4::loopback(), 0));
     ExcelParserServerBuilder builder;
-    builder.setPort(occupied.local_endpoint().port());
+    builder.setPort(occupied.local_endpoint().port()).setFastDFSConfig(fastDfsTestConfig());
     expectError([&] { builder.build(); }, chat2Data::ErrorCode::EXCEL_RPC_START_ERROR);
     EXPECT_NO_THROW(builder.setPort(0));
 }
@@ -54,7 +54,10 @@ TEST_F(WorkbookTest, RegistersServiceServesBothRpcsAndReleasesListeningPort) {
     {
         const std::string tempRoot = _directory + "/serverRequests";
         ExcelParserServerBuilder builder;
-        auto server = builder.setPort(0).setRegisterCenterConfig(config).setTempDirectory(tempRoot).build();
+        auto server = builder.setPort(0).setRegisterCenterConfig(config).setFastDFSConfig(fastDfsTestConfig())
+            .setTempDirectory(tempRoot).build();
+        FastDfsFile uploadedFile(_fileContent);
+        _fdfsFileId = uploadedFile.getId();
         ASSERT_TRUE(std::filesystem::remove(_filePath));
         lifetime = server;
         EXPECT_NO_THROW(server->start());
@@ -65,6 +68,8 @@ TEST_F(WorkbookTest, RegistersServiceServesBothRpcsAndReleasesListeningPort) {
         expectError([&] { builder.setPort(1); }, chat2Data::ErrorCode::EXCEL_INVALID_ARGUMENT);
         expectError([&] { builder.setTempDirectory(_directory); }, chat2Data::ErrorCode::EXCEL_INVALID_ARGUMENT);
         expectError([&] { builder.setRegisterCenterConfig(config); }, chat2Data::ErrorCode::EXCEL_INVALID_ARGUMENT);
+        expectError([&] { builder.setFastDFSConfig(fastDfsTestConfig()); },
+            chat2Data::ErrorCode::EXCEL_INVALID_ARGUMENT);
         const auto nodes = registry.ls("/" + config._serviceName + "/");
         ASSERT_TRUE(nodes.is_ok());
         ASSERT_EQ(nodes.values().size(), 1U);
@@ -80,7 +85,6 @@ TEST_F(WorkbookTest, RegistersServiceServesBothRpcsAndReleasesListeningPort) {
         rpc::GetWorksheetsRequest names;
         names.set_request_id("names-over-rpc");
         names.set_fdfs_file_id(_fdfsFileId);
-        names.set_file_content(_fileContent);
         rpc::GetWorksheetsResponse listed;
         brpc::Controller first;
         stub.GetWorksheets(&first, &names, &listed, nullptr);
@@ -93,7 +97,6 @@ TEST_F(WorkbookTest, RegistersServiceServesBothRpcsAndReleasesListeningPort) {
         rpc::ParseExcelRequest parse;
         parse.set_request_id("parse-over-rpc");
         parse.set_fdfs_file_id(_fdfsFileId);
-        parse.set_file_content(_fileContent);
         parse.add_worksheets("数据");
         rpc::ParseExcelResponse result;
         brpc::Controller second;
@@ -113,7 +116,7 @@ TEST_F(WorkbookTest, RegistersServiceServesBothRpcsAndReleasesListeningPort) {
         EXPECT_EQ(result.error_code(), static_cast<int>(chat2Data::ErrorCode::EXCEL_WORKSHEET_NOT_FOUND));
         EXPECT_EQ(result.worksheets_size(), 0);
         EXPECT_TRUE(std::filesystem::is_empty(tempRoot));
-        parse.clear_file_content();
+        parse.clear_fdfs_file_id();
         second.Reset();
         stub.ParseExcel(&second, &parse, &result, nullptr);
         EXPECT_FALSE(second.Failed()) << second.ErrorText();

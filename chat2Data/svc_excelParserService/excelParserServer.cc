@@ -1,6 +1,7 @@
 #include <exception>
 
 #include <bite_scaffold/etcd.h>
+#include <bite_scaffold/fdfs.h>
 #include <bite_scaffold/log.h>
 #include <bite_scaffold/rpc.h>
 #include <brpc/server.h>
@@ -20,7 +21,13 @@ ExcelParserServer::~ExcelParserServer() noexcept {
         _server->Stop(0);
         _server->Join();
     }
-    //2.成员逆序释放两个服务器控制块引用，由 brpc 删除接口及业务，最后释放注册续租
+    //2.全部调用结束后释放接口、业务及注册续租，再销毁它们使用的全局下载客户端
+    _serviceImpl.reset();
+    _server.reset();
+    _serviceProvider.reset();
+    if (_fastDfsInitialized) {
+        bitefdfs::FDFSClient::destroy();
+    }
 }
 
 void ExcelParserServer::start() {
@@ -61,6 +68,14 @@ ExcelParserServerBuilder& ExcelParserServerBuilder::setTempDirectory(const std::
     return *this;
 }
 
+ExcelParserServerBuilder& ExcelParserServerBuilder::setFastDFSConfig(const FastDFSConfig& config) {
+    if (_builtServer) {
+        throw chat2Data::Chat2DataException(chat2Data::ErrorCode::EXCEL_INVALID_ARGUMENT);
+    }
+    _fastDfsConfig = config;
+    return *this;
+}
+
 std::shared_ptr<ExcelParserServer> ExcelParserServerBuilder::build() {
     if (_builtServer) {
         return _builtServer;
@@ -70,8 +85,14 @@ std::shared_ptr<ExcelParserServer> ExcelParserServerBuilder::build() {
         throw chat2Data::Chat2DataException(chat2Data::ErrorCode::EXCEL_INVALID_ARGUMENT);
     }
 
-    //1.业务对象内部创建解析器，构建器只组装业务、RPC 接口、服务器和注册对象
+    //1.业务不初始化客户端；本进程只构建一个 Excel 服务器，配置校验由脚手架负责
     auto server = std::make_shared<ExcelParserServer>();
+    bitefdfs::fdfs_settings settings;
+    settings.trackers = _fastDfsConfig._trackers;
+    settings.connect_timeout = _fastDfsConfig._connectTimeout;
+    settings.network_timeout = _fastDfsConfig._networkTimeout;
+    bitefdfs::FDFSClient::init(settings);
+    server->_fastDfsInitialized = true;
     auto business = std::make_shared<ExcelParserBusiness>(_tempDirectory);
 
     //2.按脚手架约定用 new 创建接口，工厂调用后不再由调用方 delete，失败也由工厂回收

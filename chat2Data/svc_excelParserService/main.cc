@@ -7,15 +7,21 @@
 #include <thread>
 
 #include <bite_scaffold/log.h>
+#include <bite_scaffold/util.h>
 #include <gflags/gflags.h>
 
 #include "excelParserServer.h"
 
-DEFINE_int32(excel_port, 9003, "Excel 解析 RPC 监听端口");
-DEFINE_string(excel_service, "ExcelParserService", "Excel 解析子服务注册名称");
-DEFINE_string(excel_addr, "172.18.0.2:9003", "向文件子服务公布的 host:port 地址");
-DEFINE_string(registry_addr, "http://dev-etcd:2379", "Etcd 服务注册地址");
+DEFINE_string(conf, "", "可选的 gflags 配置文件路径；命令行参数优先");
+DEFINE_int32(listen_port, 9003, "Excel 解析 RPC 监听端口");
+DEFINE_string(service_name, "ExcelParserService", "Excel 解析子服务注册名称");
+DEFINE_string(service_addr, "172.18.0.2:9003", "向文件子服务公布的 host:port 地址");
+DEFINE_string(etcd_addr, "http://dev-etcd:2379", "Etcd 服务注册地址");
 DEFINE_string(excel_temp_dir, "", "本机临时文件根目录，空时使用系统临时目录；无需共享挂载");
+
+DEFINE_string(fdfs_trackers, "dev-tracker:22122", "FastDFS Tracker 列表，多个地址用逗号分隔");
+DEFINE_int32(fdfs_connect_timeout, 30, "FastDFS 连接超时，单位秒");
+DEFINE_int32(fdfs_network_timeout, 30, "FastDFS 网络超时，单位秒");
 
 DEFINE_bool(log_async, false, "是否使用异步日志");
 DEFINE_int32(log_level, 2, "日志级别：0 trace，1 debug，2 info，3 warn，4 error，5 critical，6 off");
@@ -41,6 +47,11 @@ int main(int argc, char* argv[]) {
 #if defined(__SANITIZE_ADDRESS__)
         gflags::SetCommandLineOptionWithMode("usercode_in_pthread", "true", gflags::SET_FLAGS_DEFAULT);
 #endif
+        // 先保留参数取得 conf，读取配置后再次解析，确保命令行覆盖配置文件。
+        gflags::ParseCommandLineFlags(&argc, &argv, false);
+        if (!FLAGS_conf.empty() && !gflags::ReadFromFlagsFile(FLAGS_conf, argv[0], false)) {
+            throw std::runtime_error("读取 Excel 服务配置文件失败: " + FLAGS_conf);
+        }
         gflags::ParseCommandLineFlags(&argc, &argv, true);
         if (FLAGS_log_level < static_cast<int>(spdlog::level::trace)
             || FLAGS_log_level > static_cast<int>(spdlog::level::off)) {
@@ -64,14 +75,20 @@ int main(int argc, char* argv[]) {
             throw std::runtime_error("注册 Excel 解析服务退出信号处理函数失败");
         }
         excelParserService::RegisterCenterConfig config;
-        config._etcdAddr = FLAGS_registry_addr;
-        config._serviceName = FLAGS_excel_service;
-        config._serviceAddr = FLAGS_excel_addr;
+        config._etcdAddr = FLAGS_etcd_addr;
+        config._serviceName = FLAGS_service_name;
+        config._serviceAddr = FLAGS_service_addr;
 
-        //3.构建器创建解析调用链、启动 RPC 并向注册中心公布服务
+        excelParserService::FastDFSConfig fastDfsConfig;
+        fastDfsConfig._trackers.clear();
+        biteutil::STR::split(FLAGS_fdfs_trackers, ",", fastDfsConfig._trackers);
+        fastDfsConfig._connectTimeout = FLAGS_fdfs_connect_timeout;
+        fastDfsConfig._networkTimeout = FLAGS_fdfs_network_timeout;
+
+        //3.main 只组织配置，构建器初始化 FastDFS、启动 RPC 并注册服务
         excelParserService::ExcelParserServerBuilder builder;
-        auto server = builder.setPort(FLAGS_excel_port).setRegisterCenterConfig(config)
-            .setTempDirectory(FLAGS_excel_temp_dir).build();
+        auto server = builder.setPort(FLAGS_listen_port).setRegisterCenterConfig(config)
+            .setFastDFSConfig(fastDfsConfig).setTempDirectory(FLAGS_excel_temp_dir).build();
         server->start();
 
         //4.主线程等待信号或监听终止，离开作用域时停止并等待在途解析请求结束

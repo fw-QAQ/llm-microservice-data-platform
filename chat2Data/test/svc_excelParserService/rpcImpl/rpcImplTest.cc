@@ -18,13 +18,12 @@ public:
     int _calls = 0;  // 同步调用结束后由测试检查的完成次数。
 };
 
-TEST_F(WorkbookTest, ReturnsNamesClearsOldResponseAndCompletesExactlyOnce) {
+TEST_F(FastDfsWorkbookTest, ReturnsNamesClearsOldResponseAndCompletesExactlyOnce) {
     auto business = std::make_shared<ExcelParserBusiness>();
     ExcelParserServiceImpl service(business);
     chat2Data::excelParseService::GetWorksheetsRequest request;
     request.set_request_id("names-id");
     request.set_fdfs_file_id(_fdfsFileId);
-    request.set_file_content(_fileContent);
     chat2Data::excelParseService::GetWorksheetsResponse response;
     response.set_error_code(999);
     response.set_error_msg("旧错误");
@@ -46,23 +45,17 @@ TEST_F(WorkbookTest, ReturnsNamesClearsOldResponseAndCompletesExactlyOnce) {
     EXPECT_EQ(response.worksheets_size(), 0);
     EXPECT_FALSE(response.error_msg().empty());
     request.set_fdfs_file_id(_fdfsFileId);
-    request.clear_file_content();
-    service.GetWorksheets(nullptr, &request, &response, nullptr);
-    EXPECT_EQ(response.error_code(), static_cast<int>(chat2Data::ErrorCode::EXCEL_INVALID_ARGUMENT));
-    EXPECT_EQ(response.worksheets_size(), 0);
-    request.set_file_content(_fileContent);
     service.GetWorksheets(nullptr, &request, &response, nullptr);
     EXPECT_EQ(response.error_code(), 0);
     EXPECT_TRUE(response.error_msg().empty());
 }
 
-TEST_F(WorkbookTest, ReturnsStructuredDataAndDoesNotReturnPartialResultsOnFailure) {
+TEST_F(FastDfsWorkbookTest, ReturnsStructuredDataAndDoesNotReturnPartialResultsOnFailure) {
     auto business = std::make_shared<ExcelParserBusiness>();
     ExcelParserServiceImpl service(business);
     chat2Data::excelParseService::ParseExcelRequest request;
     request.set_request_id("parse-id");
     request.set_fdfs_file_id(_fdfsFileId);
-    request.set_file_content(_fileContent);
     request.add_worksheets("数据");
     chat2Data::excelParseService::ParseExcelResponse response;
     CountingClosure closure;
@@ -88,14 +81,15 @@ TEST_F(WorkbookTest, ReturnsStructuredDataAndDoesNotReturnPartialResultsOnFailur
     EXPECT_EQ(response.worksheets_size(), 2);
 }
 
-TEST_F(WorkbookTest, ConvertsOpenAndParseErrorsAndRejectsMissingBusiness) {
+TEST_F(FastDfsWorkbookTest, ConvertsOpenAndParseErrorsAndRejectsMissingBusiness) {
     expectError([] { ExcelParserServiceImpl service(nullptr); }, chat2Data::ErrorCode::EXCEL_INVALID_ARGUMENT);
     auto business = std::make_shared<ExcelParserBusiness>();
     ExcelParserServiceImpl service(business);
     chat2Data::excelParseService::ParseExcelRequest request;
     request.set_request_id("failed-id");
     request.set_fdfs_file_id(_fdfsFileId);
-    request.set_file_content("invalid zip");
+    FastDfsFile invalidZip("invalid zip");
+    request.set_fdfs_file_id(invalidZip.getId());
     chat2Data::excelParseService::ParseExcelResponse response;
     CountingClosure closure;
     service.ParseExcel(nullptr, &request, &response, &closure);
@@ -109,7 +103,8 @@ TEST_F(WorkbookTest, ConvertsOpenAndParseErrorsAndRejectsMissingBusiness) {
     document.close();
     std::ifstream input(_filePath, std::ios::binary);
     const std::string invalidContent((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
-    request.set_file_content(invalidContent);
+    FastDfsFile invalidWorkbook(invalidContent);
+    request.set_fdfs_file_id(invalidWorkbook.getId());
     service.ParseExcel(nullptr, &request, &response, &closure);
     EXPECT_EQ(response.error_code(), static_cast<int>(chat2Data::ErrorCode::EXCEL_PARSE_ERROR));
     EXPECT_EQ(response.request_id(), "failed-id");

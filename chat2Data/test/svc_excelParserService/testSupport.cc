@@ -1,11 +1,14 @@
 #include <cstdint>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <stdexcept>
 #include <system_error>
 #include <vector>
 
 #include <OpenXLSX/OpenXLSX.hpp>
+#include <bite_scaffold/fdfs.h>
 #include <bite_scaffold/log.h>
 #include <gflags/gflags.h>
 
@@ -52,7 +55,6 @@ void WorkbookTest::SetUp() {
     document.workbook().addWorksheet("空表");
     document.save();
     document.close();
-    _fdfsFileId = "group1/M00/00/00/test_" + chat2Data::Utils::uuid() + ".xlsx";
     std::ifstream input(_filePath, std::ios::binary);
     ASSERT_TRUE(input);
     _fileContent.assign(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
@@ -63,6 +65,58 @@ void WorkbookTest::TearDown() {
     std::error_code error;
     std::filesystem::remove_all(_directory, error);
     EXPECT_FALSE(error) << error.message();
+}
+
+FastDfsFile::FastDfsFile(const std::string& content) {
+    const auto fileId = bitefdfs::FDFSClient::upload_from_buff(content);
+    if (!fileId) {
+        throw std::runtime_error("FastDFS 样例上传失败，请检查 FDFS_TEST_TRACKER 和 Storage");
+    }
+    _fileId = *fileId;
+}
+
+FastDfsFile::~FastDfsFile() {
+    EXPECT_TRUE(bitefdfs::FDFSClient::remove(_fileId)) << "清理测试上传失败: " << _fileId;
+}
+
+const std::string& FastDfsFile::getId() const {
+    return _fileId;
+}
+
+FastDFSConfig fastDfsTestConfig() {
+    FastDFSConfig config;
+    const char* tracker = std::getenv("FDFS_TEST_TRACKER");
+    config._trackers = {tracker ? tracker : "dev-tracker:22122"};
+    config._connectTimeout = 2;
+    config._networkTimeout = 3;
+    return config;
+}
+
+void FastDfsWorkbookTest::SetUpTestSuite() {
+    const FastDFSConfig config = fastDfsTestConfig();
+    bitefdfs::fdfs_settings settings;
+    settings.trackers = config._trackers;
+    settings.connect_timeout = config._connectTimeout;
+    settings.network_timeout = config._networkTimeout;
+    bitefdfs::FDFSClient::init(settings);
+}
+
+void FastDfsWorkbookTest::TearDownTestSuite() {
+    bitefdfs::FDFSClient::destroy();
+}
+
+void FastDfsWorkbookTest::SetUp() {
+    WorkbookTest::SetUp();
+    if (HasFatalFailure()) {
+        return;
+    }
+    _uploadedFile = std::make_unique<FastDfsFile>(_fileContent);
+    _fdfsFileId = _uploadedFile->getId();
+}
+
+void FastDfsWorkbookTest::TearDown() {
+    _uploadedFile.reset();
+    WorkbookTest::TearDown();
 }
 
 void expectError(const std::function<void()>& operation, chat2Data::ErrorCode expected) {
