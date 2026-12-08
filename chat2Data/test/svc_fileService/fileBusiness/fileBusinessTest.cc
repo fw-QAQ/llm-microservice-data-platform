@@ -1,0 +1,244 @@
+#include <algorithm>
+#include <future>
+#include <mutex>
+
+#include <bite_scaffold/fdfs.h>
+#include <bite_scaffold/rpc.h>
+#include <brpc/closure_guard.h>
+#include <brpc/server.h>
+
+#include "excelParseService.pb.h"
+#include "testSupport.h"
+
+namespace fileService {
+namespace test {
+namespace {
+
+class RejectingExcelService : public chat2Data::excelParseService::ExcelParserService {
+public:
+    void GetWorksheets(google::protobuf::RpcController*,
+                       const chat2Data::excelParseService::GetWorksheetsRequest* request,
+                       chat2Data::excelParseService::GetWorksheetsResponse* response,
+                       google::protobuf::Closure* done) override {
+        brpc::ClosureGuard guard(done);
+        std::lock_guard<std::mutex> lock(_mutex);
+        _fileId = request->fdfs_file_id();
+        response->set_error_code(static_cast<int>(chat2Data::ErrorCode::EXCEL_PARSE_ERROR));
+    }
+
+    std::string getFileId() {
+        std::lock_guard<std::mutex> lock(_mutex);
+        return _fileId;
+    }
+
+private:
+    std::mutex _mutex;  // 同步 RPC 写入与测试线程读取。
+    std::string _fileId;  // 被拒绝请求的 FastDFS ID，用于检查补偿确实删除了本次对象。
+};
+
+}  // namespace
+
+using FileBusinessTest = DataTest;
+using chat2Data::ErrorCode;
+
+TEST_F(FileBusinessTest, MetadataPreservesOriginalNameAndNormalizesExtension) {
+    const std::string id = _business->saveFileInfo(_userId, "中文 文件.XLSX", 15, "XLSX");
+    _fileIds.push_back(id);
+    EXPECT_LE(id.size(), 32U);
+    EXPECT_FALSE(_fileData->getFileInfoFromCache(id));
+    const auto info = _business->getFileInfo(_userId, id);
+    EXPECT_EQ(info._fileName, "中文 文件.XLSX");
+    EXPECT_EQ(info._fileExt, ".xlsx");
+    EXPECT_EQ(info._fileSize, 15);
+    EXPECT_GT(info._uploadTime, 0);
+    EXPECT_TRUE(info._fdfsFileId.empty());
+    EXPECT_TRUE(info._chatSessionId.empty());
+    EXPECT_TRUE(_fileData->getFileInfoFromCache(id));
+}
+
+TEST_F(FileBusinessTest, ValidatesFileNameAsSinglePathComponentAndCountsUtf8Characters) {
+    for (const auto& name : {"../file.xlsx", "dir/file.xlsx", "dir\\file.xlsx", ".", "..", "file.xls", ""}) {
+        expectError([&] { _business->saveFileInfo(_userId, name, 1, "xlsx"); }, ErrorCode::FILE_INVALID_ARGUMENT);
+    }
+    expectError([&] { _business->saveFileInfo(_userId, "file.xlsx", 0, "xlsx"); }, ErrorCode::FILE_INVALID_ARGUMENT);
+    expectError([&] { _business->saveFileInfo(_userId, "file.xlsx", -1, "xlsx"); }, ErrorCode::FILE_INVALID_ARGUMENT);
+    expectError([&] { _business->saveFileInfo(_userId, "file.xlsx", 1, "db"); }, ErrorCode::FILE_INVALID_ARGUMENT);
+    expectError([&] { _business->saveFileInfo(_userId, "file.xlsx", 11 * 1024 * 1024, "xlsx"); },
+                ErrorCode::FILE_INVALID_ARGUMENT);
+    expectError([&] { _business->saveFileInfo(_userId, std::string(60, 'a') + ".xlsx", 1, "xlsx"); },
+                ErrorCode::FILE_INVALID_ARGUMENT);
+    std::string chineseName;
+    for (int index = 0; index < 59; ++index) {
+        chineseName += "中";
+    }
+    const auto id = _business->saveFileInfo(_userId, chineseName + ".xlsx", 1, "xlsx");
+    _fileIds.push_back(id);
+    EXPECT_EQ(_business->getFileInfo(_userId, id)._fileName, chineseName + ".xlsx");
+    expectError([&] { _business->saveFileInfo(_userId, "bad\nname.xlsx", 1, "xlsx"); },
+                ErrorCode::FILE_INVALID_ARGUMENT);
+    expectError([&] { _business->saveFileInfo(_userId, std::string("bad\0name.xlsx", 13), 1, "xlsx"); },
+                ErrorCode::FILE_INVALID_ARGUMENT);
+}
+
+TEST_F(FileBusinessTest, OwnershipMissingFileAndMetadataOnlyAreDistinctErrors) {
+    const auto file = makeFile();
+    expectError([&] { _business->getFileInfo("other-user", file._fileId); }, ErrorCode::FILE_ACCESS_DENIED);
+    expectError([&] { _business->downloadFile(_userId, file._fileId); }, ErrorCode::FILE_CONTENT_NOT_UPLOADED);
+    expectError([&] { _business->getFileInfo(_userId, "missing-file"); }, ErrorCode::FILE_NOT_FOUND);
+    expectError([&] { _business->getFileInfo("", file._fileId); }, ErrorCode::FILE_INVALID_ARGUMENT);
+    expectError([&] { _business->deleteFile("other-user", file._fileId); }, ErrorCode::FILE_ACCESS_DENIED);
+    EXPECT_TRUE(_fileData->getFileInfoById(file._fileId));
+    _business->deleteFile(_userId, file._fileId);
+    EXPECT_FALSE(_fileData->getFileInfoById(file._fileId));
+    EXPECT_FALSE(_fileData->getFileInfoFromCache(file._fileId));
+}
+
+TEST_F(FileBusinessTest, CacheInvalidationUsesStoredIdWhenDatabaseLookupIgnoresCase) {
+    auto file = makeFile();
+    ASSERT_TRUE(_fileData->deleteFileInfoById(file._fileId, ""));
+    file._fileId = "case_" + file._fileId;
+    _fileIds.push_back(file._fileId);
+    _fileData->saveFileInfo(file);
+    _business->getFileInfo(_userId, file._fileId);
+    ASSERT_TRUE(_fileData->getFileInfoFromCache(file._fileId));
+    std::string requestedId = file._fileId;
+    std::transform(requestedId.begin(), requestedId.end(), requestedId.begin(), [](unsigned char character) {
+        return character >= 'a' && character <= 'z' ? character - ('a' - 'A') : character;
+    });
+    _business->deleteFile(_userId, requestedId);
+    EXPECT_FALSE(_fileData->getFileInfoById(file._fileId));
+    EXPECT_FALSE(_fileData->getFileInfoFromCache(file._fileId));
+}
+
+TEST_F(FileBusinessTest, RealExcelUploadParsesByIdSavesMappingsAndDownloadsExactBinary) {
+    startFastDfs();
+    startDependencies();
+    const std::string content = makeWorkbook();
+    const auto id = _business->saveFileInfo(_userId, "原始数据.xlsx", content.size(), "xlsx");
+    _fileIds.push_back(id);
+    _business->uploadFile(_userId, id, content, "upload-real-excel");
+    const auto info = _business->getFileInfo(_userId, id);
+    ASSERT_FALSE(info._fdfsFileId.empty());
+    EXPECT_EQ(_business->downloadFile(_userId, id), content);
+    const auto mappings = _worksheetData->getWorksheetsByFileId(id);
+    ASSERT_EQ(mappings.size(), 2U);
+    EXPECT_EQ(mappings.front()._worksheetName, "原始 数据");
+    EXPECT_EQ(mappings.front()._dbTableName.find("原始_数据_"), 0U);
+    expectError([&] { _business->uploadFile(_userId, id, content, "repeat"); }, ErrorCode::FILE_ALREADY_UPLOADED);
+    EXPECT_EQ(_fileData->getFileInfoById(id)->_fdfsFileId, info._fdfsFileId);
+
+    const auto tables = _business->getWorksheetDBTables("valid-session", id, "tables");
+    ASSERT_EQ(tables.size(), mappings.size());
+    EXPECT_EQ(tables.front(), mappings.front()._dbTableName);
+    EXPECT_TRUE(_worksheetData->getWorksheetsFromCache(id));
+    expectError([&] { _business->getWorksheetDBTables("other-session", id, "denied"); },
+                ErrorCode::FILE_ACCESS_DENIED);
+    expectError([&] { _business->getWorksheetDBTables("invalid-session", id, "invalid"); },
+                ErrorCode::FILE_SESSION_INVALID);
+    expectError([&] { _business->previewExcel(_userId, id, 0, 0); }, ErrorCode::FILE_DEPENDENCY_NOT_READY);
+    expectError([&] { _business->previewExcel(_userId, id, -1, 50); }, ErrorCode::FILE_INVALID_ARGUMENT);
+    expectError([&] { _business->handleFileChatSessionMap(_userId, id, "chat-id"); },
+                ErrorCode::FILE_DEPENDENCY_NOT_READY);
+    EXPECT_TRUE(_fileData->getFileInfoById(id)->_chatSessionId.empty());
+
+    _business->deleteFile(_userId, id);
+    EXPECT_TRUE(_worksheetData->getWorksheetsByFileId(id).empty());
+    EXPECT_FALSE(_worksheetData->getWorksheetsFromCache(id));
+    EXPECT_FALSE(_fileData->getFileInfoFromCache(id));
+    EXPECT_TRUE(bitefdfs::FDFSClient::remove(info._fdfsFileId));
+}
+
+TEST_F(FileBusinessTest, SQLiteUploadBuildsMetadataAndInternalLookupReturnsFastDfsId) {
+    startFastDfs();
+    startDependencies();
+    const std::string content("SQLite format 3\0binary\0content", 30);
+    const auto id = _business->uploadSQLiteFile(_userId, "数据库.db", content);
+    _fileIds.push_back(id);
+    const auto info = _business->getFileInfo(_userId, id);
+    EXPECT_EQ(info._fileSize, content.size());
+    EXPECT_EQ(info._fileExt, ".db");
+    EXPECT_TRUE(info._chatSessionId.empty());
+    EXPECT_EQ(_business->downloadFile(_userId, id), content);
+    EXPECT_EQ(_business->getSQLiteFile("valid-session", id, "sqlite-lookup"), info._fdfsFileId);
+    EXPECT_TRUE(_worksheetData->getWorksheetsByFileId(id).empty());
+    expectError([&] { _business->getSQLiteFile("other-session", id, "denied"); }, ErrorCode::FILE_ACCESS_DENIED);
+    expectError([&] { _business->uploadSQLiteFile(_userId, "wrong.xlsx", content); },
+                ErrorCode::FILE_INVALID_ARGUMENT);
+}
+
+TEST_F(FileBusinessTest, FailedParserRpcResetsClaimAndRemovesOnlyNewRemoteObject) {
+    startFastDfs();
+    auto service = std::make_unique<RejectingExcelService>();
+    auto* borrowed = service.get();
+    auto server = biterpc::RpcServerFactory::create(0, service.release());
+    ASSERT_TRUE(server);
+    _channels->addNode("ExcelParserService", "127.0.0.1:" + std::to_string(server->listen_address().port));
+    const auto id = _business->saveFileInfo(_userId, "失败.xlsx", 10, "xlsx");
+    _fileIds.push_back(id);
+    expectError([&] { _business->uploadFile(_userId, id, std::string(10, 'x'), "reject"); },
+                ErrorCode::EXCEL_PARSE_ERROR);
+    EXPECT_TRUE(_fileData->getFileInfoById(id)->_fdfsFileId.empty());
+    EXPECT_FALSE(_fileData->getFileInfoFromCache(id));
+    EXPECT_TRUE(_worksheetData->getWorksheetsByFileId(id).empty());
+    const std::string uploadedId = borrowed->getFileId();
+    ASSERT_FALSE(uploadedId.empty());
+    std::string content;
+    EXPECT_FALSE(bitefdfs::FDFSClient::download_to_buff(uploadedId, content));
+    EXPECT_TRUE(bitefdfs::FDFSClient::remove(uploadedId));
+    server->Stop(0);
+    server->Join();
+}
+
+TEST_F(FileBusinessTest, MissingParserNodeCompensatesAndAttachmentSizeMismatchDoesNotUpload) {
+    startFastDfs();
+    const auto file = makeFile();
+    expectError([&] { _business->uploadFile(_userId, file._fileId, "short", "size"); },
+                ErrorCode::FILE_INVALID_ARGUMENT);
+    expectError([&] { _business->uploadFile(_userId, file._fileId, std::string(10, 'x'), "no-node"); },
+                ErrorCode::FILE_RPC_ERROR);
+    EXPECT_TRUE(_fileData->getFileInfoById(file._fileId)->_fdfsFileId.empty());
+}
+
+TEST_F(FileBusinessTest, CacheInvalidationFailureReportsCommittedMetadata) {
+    auto redisConfig = _redisConfig;
+    redisConfig.host = "127.0.0.1";
+    redisConfig.port = 1;
+    auto redis = biteredis::RedisFactory::create(redisConfig);
+    auto files = std::make_shared<FileData>(_database, redis);
+    auto worksheets = std::make_shared<WorksheetData>(_database, redis);
+    FileBusiness business(files, worksheets, _channels);
+    expectError([&] { business.saveFileInfo(_userId, "提交成功.xlsx", 10, "xlsx"); },
+                ErrorCode::FILE_CACHE_INVALIDATION_ERROR);
+    const auto committed = _fileData->getFileListByUserId(_userId);
+    ASSERT_EQ(committed.size(), 1U);
+    _fileIds.push_back(committed.front()._fileId);
+    EXPECT_EQ(committed.front()._fileName, "提交成功.xlsx");
+}
+
+TEST_F(FileBusinessTest, ConcurrentUploadsNeverReplaceTheWinningContent) {
+    startFastDfs();
+    startDependencies();
+    const std::string content = makeWorkbook();
+    const auto id = _business->saveFileInfo(_userId, "并发.xlsx", content.size(), ".xlsx");
+    _fileIds.push_back(id);
+    auto upload = [&] {
+        try {
+            _business->uploadFile(_userId, id, content, "concurrent");
+            return ErrorCode::SUCCESS;
+        } catch (const chat2Data::Chat2DataException& error) {
+            return error.getErrorCode();
+        }
+    };
+    auto first = std::async(std::launch::async, upload);
+    auto second = std::async(std::launch::async, upload);
+    const auto firstCode = first.get();
+    const auto secondCode = second.get();
+    EXPECT_NE(firstCode == ErrorCode::SUCCESS, secondCode == ErrorCode::SUCCESS);
+    const auto rejected = firstCode == ErrorCode::SUCCESS ? secondCode : firstCode;
+    EXPECT_TRUE(rejected == ErrorCode::FILE_ALREADY_UPLOADED || rejected == ErrorCode::FILE_CONCURRENT_MODIFICATION);
+    EXPECT_EQ(_business->downloadFile(_userId, id), content);
+    EXPECT_EQ(_worksheetData->getWorksheetsByFileId(id).size(), 2U);
+}
+
+}  // namespace test
+}  // namespace fileService

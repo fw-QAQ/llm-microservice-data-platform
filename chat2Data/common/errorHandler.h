@@ -27,6 +27,26 @@ enum class ErrorCode : int {
     USER_VERIFY_CODE_INVALID = 115,  // 验证码不存在、过期、已使用或与邮箱/正文不匹配。
     USER_BUSINESS_ERROR = 116,  // 用户业务发生未分类异常或返回无效结果。
     // 文件子服务：200~299，命名格式 FILE_xxx_xxx。
+    FILE_INVALID_ARGUMENT = 200,  // 参数、文件名、后缀或依赖无效。
+    FILE_MYSQL_ERROR = 201,  // 文件或映射数据库操作失败。
+    FILE_DUPLICATE_DATA = 202,  // 文件 ID 或 worksheet 映射唯一约束冲突。
+    FILE_REDIS_ERROR = 203,  // 文件缓存命令失败。
+    FILE_CACHE_FORMAT_ERROR = 204,  // 缓存字段不是有效 JSON。
+    FILE_JSON_ERROR = 205,  // 缓存 JSON 序列化失败。
+    FILE_CACHE_INVALIDATION_ERROR = 206,  // 数据库已提交，但缓存失效失败。
+    FILE_NOT_FOUND = 207,  // 指定文件不存在。
+    FILE_ACCESS_DENIED = 208,  // 禁止操作其他用户的文件。
+    FILE_CONTENT_NOT_UPLOADED = 209,  // 文件仅有元数据，尚无 FastDFS 内容。
+    FILE_ALREADY_UPLOADED = 210,  // 文件内容已上传，不允许隐式覆盖。
+    FILE_FDFS_ERROR = 211,  // FastDFS 上传、下载、删除或初始化失败。
+    FILE_RPC_ERROR = 212,  // 依赖服务无节点、通信失败或返回无效数据。
+    FILE_DEPENDENCY_NOT_READY = 213,  // 存储或 AI 服务暂未实现。
+    FILE_CONCURRENT_MODIFICATION = 214,  // 文件内容已被其他操作修改。
+    FILE_RPC_START_ERROR = 215,  // 文件 RPC 绑定或监听失败。
+    FILE_REGISTER_ERROR = 216,  // 服务注册或服务发现初始化失败。
+    FILE_SERVER_NOT_RUNNING = 217,  // 服务器尚未启动或已经停止。
+    FILE_BUSINESS_ERROR = 218,  // 未分类的文件业务异常。
+    FILE_SESSION_INVALID = 219,  // 内部调用使用的登录会话失效。
     // 数据库子服务：300~399，命名格式 DB_xxx_xxx。
     // Excel 解析子服务：400~499，命名格式 EXCEL_xxx_xxx。
     EXCEL_INVALID_ARGUMENT = 400,  // 文件路径、工作表名称、依赖或监听端口无效。

@@ -1,0 +1,281 @@
+syntax = "proto3";
+package chat2Data.fileService;
+option cc_generic_services = true;
+
+// 文件服务接口定义
+//////////////////////// 上传文件信息 ////////////////////////
+message FileInfo {
+  string filename = 1;               // 文件名
+  int64 file_size = 2;               // 文件大小(字节)
+  string file_ext = 3;               // 文件扩展名(.xlsx .db)
+}
+
+message UploadFileInfoRequest {
+  string request_id = 1;             // 请求ID
+  string session_id = 2;             // 会话ID
+  FileInfo file_info = 3;            // 文件信息
+  string user_id = 4;                // 用户ID
+}
+
+message UploadFileInfoResult {
+  string file_id = 1;                // 生成的文件ID
+}
+
+message UploadFileInfoResponse {
+  string request_id = 1;             // 请求ID
+  int32 error_code = 2;              // 错误码
+  string error_msg = 3;              // 错误信息
+  UploadFileInfoResult result = 4;   // 上传结果
+}
+
+//////////////////////// 获取文件信息 ////////////////////////
+message GetFileInfoRequest {
+  string request_id = 1;             // 请求ID
+  string session_id = 2;             // 会话ID
+  string file_id = 3;                // 文件ID
+  string user_id = 4;                // 用户ID
+}
+
+// 文件详情
+message FileDetail {
+  string file_id = 1;                // 文件ID
+  string file_name = 2;              // 文件名
+  int64 file_size = 3;               // 文件大小(字节)
+  int64 upload_time = 4;             // 上传时间(秒级时间戳)
+  string file_ext = 5;               // 文件扩展名(.xlsx .db)
+}
+
+message GetFileInfoResponse {
+  string request_id = 1;             // 请求ID
+  int32 error_code = 2;              // 错误码
+  string error_msg = 3;              // 错误信息
+  FileDetail result = 4;             // 文件详情
+}
+
+//////////////////////// 上传文件 ////////////////////////
+// 注意：
+// 1. 前端通过HTTP协议上传文件数据，文件数据实际在HTTP的body中
+// 2. 网关收到之后，需要将上传文件数据请求路由给文件子服务
+// 3. 网关路由时，需要先从URL路径中解析出请求参数用来构建RPC请求
+// 4. RPC 请求中并不携带真实的文件数据，文件数据通过attachment传输
+// 5. attachment传输文件数据时，不需要序列化，而且是零拷贝传输，效率非常高
+// 6. 先调用 UploadFileInfo 上传文件元数据，拿到file_id，再调用UploadFile上传文件数据
+message UploadFileRequest {
+  string request_id = 1;             // 请求ID
+  string session_id = 2;             // 会话ID
+  string file_id = 3;                // 文件ID
+  string user_id = 4;                // 用户ID
+}
+
+message UploadFileResponse {
+  string request_id = 1;             // 请求ID
+  int32 error_code = 2;              // 错误码
+  string error_msg = 3;              // 错误信息
+}
+
+//////////////////////// 下载文件 ////////////////////////
+message DownloadFileRequest {
+  string request_id = 1;             // 请求ID
+  string session_id = 2;             // 会话ID
+  string file_id = 3;                // 文件ID
+  string user_id = 4;                // 用户ID
+}
+
+// 下载文件响应：文件数据通过attachment传输
+message DownloadFileResponse {
+  // 错误时使用error_code和error_msg
+  string request_id = 1;             // 请求ID
+  int32 error_code = 2;              // 错误码
+  string error_msg = 3;              // 错误信息
+}
+
+//////////////////////// 删除文件 ////////////////////////
+message DeleteFileRequest {
+  string request_id = 1;             // 请求ID
+  string session_id = 2;             // 会话ID
+  string file_id = 3;                // 文件ID
+  string user_id = 4;                // 用户ID
+}
+
+message DeleteFileResponse {
+  string request_id = 1;             // 请求ID
+  int32 error_code = 2;              // 错误码
+  string error_msg = 3;              // 错误信息
+}
+
+//////////////////////// 预览Excel文件 ////////////////////////
+message PreviewExcelRequest {
+  string request_id = 1;             // 请求ID
+  string session_id = 2;             // 会话ID
+  string file_id = 3;                // 文件ID
+  int32 page_number = 4;             // 页码（从1开始，默认为1）
+  int32 page_size = 5;               // 每页行数（默认为50）
+  string user_id = 6;                // 用户ID
+}
+
+message Row {
+  repeated string cells = 1;        // 单元格数据
+}
+
+message Sheet {
+  string name = 1;                  // 工作表名
+  int32 total_rows = 2;             // 总行数
+  int32 col_count = 3;              // 列数
+  int32 current_page = 4;           // 当前页码
+  int32 total_pages = 5;            // 总页数
+  int32 page_size = 6;             // 每页行数
+  repeated Row data = 7;           // 行数据（当前页数据）
+  repeated string columns = 8;      // 列名列表
+}
+
+message ExcelData {
+  repeated Sheet sheets = 1;        // 工作表数据
+}
+
+message PreviewExcelResult {
+  string file_id = 1;               // 文件ID
+  string file_name = 2;             // 文件名
+  int64 file_size = 3;              // 文件大小(字节)
+  string file_ext = 4;              // 文件扩展名(.xlsx)
+  ExcelData excel_data = 5;         // Excel数据
+}
+
+message PreviewExcelResponse {
+  string request_id = 1;             // 请求ID
+  int32 error_code = 2;              // 错误码
+  string error_msg = 3;              // 错误信息
+  PreviewExcelResult result = 4;    // 预览结果
+}
+
+//////////////////////// 获取文件列表 ////////////////////////
+message GetFileListRequest {
+  string request_id = 1;             // 请求ID
+  string session_id = 2;             // 会话ID
+  string user_id = 3;                // 用户ID
+}
+
+// 文件列表项
+message FileListItem {
+  string file_id = 1;                // 文件ID
+  string file_name = 2;              // 文件名
+  int64 file_size = 3;               // 文件大小(字节)
+  int64 upload_time = 4;             // 上传时间(秒级时间戳)
+  string chat_session_id = 5;        // 聊天会话ID
+}
+
+message GetFileListResult {
+  repeated FileListItem file_list = 1; // 文件列表
+}
+
+message GetFileListResponse {
+  string request_id = 1;             // 请求ID
+  int32 error_code = 2;              // 错误码
+  string error_msg = 3;              // 错误信息
+  GetFileListResult result = 4;     // 文件列表结果
+}
+
+//////////////////////// 关联文件和聊天会话 ////////////////////////
+// 文件上传成功后关联聊天会话，供用户点击聊天会话列表项时定位对应文件并跳转到智能 Excel 页面。
+// TODO：接入 AI 子服务；当前仅完成文件和参数检查，尚不保存关联。
+message HandleFileChatSessionMapRequest {
+  string request_id = 1;             // 请求ID
+  string session_id = 2;             // 会话ID
+  string file_id = 3;                // 文件ID
+  string chat_session_id = 4;        // 聊天会话ID
+  string user_id = 5;                // 用户ID
+}
+
+message HandleFileChatSessionMapResponse {
+  string request_id = 1;             // 请求ID
+  int32 error_code = 2;              // 错误码
+  string error_msg = 3;              // 错误信息
+}
+
+//////////////////////// 上传SQLite文件 ////////////////////////
+message UploadSQLiteFileRequest {
+  string request_id = 1;             // 请求ID
+  string session_id = 2;             // 会话ID
+  string filename = 3;              // 文件名
+  string user_id = 4;                // 用户ID
+  // 文件数据在RPC attachment中，不在此message中
+}
+
+message UploadSQLiteFileResult {
+  string file_id = 1;                // 文件ID
+}
+
+message UploadSQLiteFileResponse {
+  string request_id = 1;             // 请求ID
+  int32 error_code = 2;              // 错误码
+  string error_msg = 3;              // 错误信息
+  UploadSQLiteFileResult result = 4; // 文件ID结果
+}
+
+/////////////////////// 获取SQLite文件信息 ///////////////////////
+message GetSQLiteFileRequest {
+  string request_id = 1;             // 请求ID
+  string session_id = 2;             // 会话ID
+  string file_id = 3;                // 文件ID
+}
+
+message GetSQLiteFileResult {
+  string fdfsFileId = 1;                // FastDFS文件ID
+}
+
+message GetSQLiteFileResponse {
+  string request_id = 1;             // 请求ID
+  int32 error_code = 2;              // 错误码
+  string error_msg = 3;              // 错误信息
+  GetSQLiteFileResult result = 4;    // SQLite 原文件的 FastDFS ID
+}
+
+/////////////////////// 获取Worksheet数据库表名列表 ///////////////////////
+message GetWorksheetDBTablesRequest {
+  string request_id = 1;             // 请求ID
+  string session_id = 2;             // 会话ID
+  string file_id = 3;                // 文件ID
+}
+
+message GetWorksheetDBTablesResult {
+  repeated string worksheet_dbTables = 1; // worksheet数据库表名列表
+}
+
+message GetWorksheetDBTablesResponse {
+  string request_id = 1;             // 请求ID
+  int32 error_code = 2;              // 错误码
+  string error_msg = 3;              // 错误信息
+  GetWorksheetDBTablesResult result = 4; // worksheet数据库表列表结果
+}
+
+
+//// 文件服务RPC定义
+service FileService {
+  // 保存待上传文件基本信息的 RPC 接口；用户选择文件后先取得文件 ID，再上传文件内容。
+  rpc UploadFileInfo(UploadFileInfoRequest) returns (UploadFileInfoResponse);
+  // 获取指定文件详情的 RPC 接口，供页面展示文件名称、大小、上传时间和后缀。
+  rpc GetFileInfo(GetFileInfoRequest) returns (GetFileInfoResponse);
+  // 上传并解析 Excel 文件的 RPC 接口，接收智能 Excel 页面上传的 .xlsx 内容并保存工作表映射。
+  // TODO：接入数据库子服务创建动态数据表并写入解析结果。
+  rpc UploadFile(UploadFileRequest) returns (UploadFileResponse);
+  // 下载用户原始文件的 RPC 接口；用户点击下载时，通过响应附件取得完整文件内容。
+  rpc DownloadFile(DownloadFileRequest) returns (DownloadFileResponse);
+  // 删除用户文件的 RPC 接口，清理原文件、文件信息、工作表映射及缓存。
+  // TODO：接入数据库子服务清理工作表对应的动态数据表。
+  rpc DeleteFile(DeleteFileRequest) returns (DeleteFileResponse);
+  // 分页预览 Excel 工作表数据的 RPC 接口，供智能 Excel 页面展示上传后的文件数据。
+  // TODO：接入数据库子服务；当前完成文件和参数检查后返回 FILE_DEPENDENCY_NOT_READY。
+  rpc PreviewExcel(PreviewExcelRequest) returns (PreviewExcelResponse);
+  // 获取当前用户文件列表的 RPC 接口，供页面展示文件信息及关联的聊天会话 ID。
+  rpc GetFileList(GetFileListRequest) returns (GetFileListResponse);
+  // 将对应文件与聊天会话关联的 RPC 接口。
+  // 文件上传成功后建立关联，供用户点击聊天会话列表项时定位对应文件并跳转到智能 Excel 页面。
+  // TODO：接入 AI 子服务；当前完成文件和参数检查后返回 FILE_DEPENDENCY_NOT_READY，尚不保存关联。
+  rpc HandleFileChatSessionMap(HandleFileChatSessionMapRequest) returns (HandleFileChatSessionMapResponse);
+  // 上传 SQLite 数据库文件的 RPC 接口，保存智能 DB 页面上传的 .db 文件供后续数据库连接使用。
+  rpc UploadSQLiteFile(UploadSQLiteFileRequest) returns (UploadSQLiteFileResponse);
+  // 获取 SQLite 原文件 FastDFS ID 的 RPC 接口，供数据库子服务下载文件后连接 SQLite。
+  rpc GetSQLiteFile(GetSQLiteFileRequest) returns (GetSQLiteFileResponse);
+  // 获取 Excel 各工作表对应数据库表名的 RPC 接口，供后续查询和处理工作表数据时定位数据表。
+  // TODO：接入数据库子服务创建动态表；当前返回已保存的预分配表名。
+  rpc GetWorksheetDBTables(GetWorksheetDBTablesRequest) returns (GetWorksheetDBTablesResponse);
+}

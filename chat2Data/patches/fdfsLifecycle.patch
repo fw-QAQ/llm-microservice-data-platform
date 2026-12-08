@@ -1,0 +1,53 @@
+--- a/source/fdfs.cc
++++ b/source/fdfs.cc
+@@ -1,9 +1,11 @@
+ #include <cstdint>
++#include <cerrno>
+ #include <iostream>
+ #include <optional>
+ #include <sstream>
+ #include <cstdlib>
+ #include <memory>
++#include <stdexcept>
+ 
+ #include "fdfs.h"
+ 
+@@ -21,7 +23,7 @@
+     if (settings.trackers.empty())
+     {
+         std::cerr << "没有配置 Tracker 服务器" << std::endl;
+-        std::abort();
++        throw std::invalid_argument("没有配置 FastDFS Tracker 服务器");
+     }
+ 
+     std::stringstream ss;
+@@ -54,7 +56,7 @@
+             << STRERROR(ret)
+             << std::endl;
+ 
+-        std::abort();
++        throw std::runtime_error("FastDFS 全局配置初始化失败");
+     }
+ }
+ 
+@@ -256,6 +258,13 @@
+ 
+     tracker_close_connection(tracker_server);
+ 
++    // 删除成功或远端已不存在均满足删除目的，允许数据库删除失败后安全重试。
++    // 连接、认证及其他存储故障仍返回 false，不能被当作文件不存在。
++    if (ret == ENOENT)
++    {
++        return true;
++    }
++
+     if (ret != 0)
+     {
+         std::cerr
+@@ -266,4 +275,4 @@
+     }
+     return true;
+ }
+-} // namespace bitefdfs
+\ No newline at end of file
++} // namespace bitefdfs

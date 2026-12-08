@@ -1,3 +1,5 @@
 # ODB 自动生成的映射代码和建表 SQL，由本目录 CMake 重新生成。
 /odb/
-/sql/
+/sql/*
+# 外键片段是手写的编译器输入，生成的 .sql 仍由 ODB 重建。
+!/sql/worksheetForeignKey.sql.in

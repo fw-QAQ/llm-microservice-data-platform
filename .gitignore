@@ -57,3 +57,10 @@ compile_commands.json
 /chat2Data/test/svc_excelParserService/rpcImpl/rpcImplTest
 /chat2Data/test/svc_excelParserService/rpcServer/rpcServerTest
 /chat2Data/test/other/rpcFactory/rpcFactoryTest
+
+# 文件子服务测试可执行文件。
+/chat2Data/test/svc_fileService/fileData/fileDataTest
+/chat2Data/test/svc_fileService/worksheetData/worksheetDataTest
+/chat2Data/test/svc_fileService/fileBusiness/fileBusinessTest
+/chat2Data/test/svc_fileService/rpcImpl/rpcImplTest
+/chat2Data/test/svc_fileService/rpcServer/rpcServerTest

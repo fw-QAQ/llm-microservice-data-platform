@@ -1,0 +1,5 @@
+-- 编译器输入：由 --sql-epilogue-file 合并到 worksheetEntity.sql，不单独执行。
+-- FileInfoEntity 保留自增主键，外键引用另有唯一索引的业务 fileId。
+ALTER TABLE `tbl_worksheet`
+  ADD CONSTRAINT `worksheet_fileId_fk`
+  FOREIGN KEY (`fileId`) REFERENCES `tbl_fileInfo` (`fileId`) ON DELETE CASCADE;

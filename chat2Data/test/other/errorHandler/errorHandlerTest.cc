@@ -19,9 +19,10 @@ TEST(ErrorHandlerTest, SuccessHasZeroCodeAndExpectedDescription) {
 }
 
 TEST(ErrorHandlerTest, UndefinedCodesHaveUnknownDescription) {
-    // 排除已定义的用户、Excel 及通知错误码，不能因落入服务区间而获得成功描述。
+    // 排除已定义的用户、文件、Excel 和通知错误码，不能仅凭区间返回成功描述。
     for (int value = 117; value <= 799; ++value) {
-        if ((value >= 400 && value <= 408) || (value >= 500 && value <= 505)) {
+        if ((value >= 200 && value <= 219) || (value >= 400 && value <= 408)
+            || (value >= 500 && value <= 505)) {
             continue;
         }
         SCOPED_TRACE(value);
@@ -96,6 +97,16 @@ TEST(ErrorHandlerTest, NotifyErrorsHaveDescriptionsAndServiceNames) {
     }
 }
 
+TEST(ErrorHandlerTest, FileErrorsHaveDescriptionsAndServiceNames) {
+    for (int value = 200; value <= 219; ++value) {
+        const auto code = static_cast<ErrorCode>(value);
+        EXPECT_EQ(getServiceName(code), "fileService");
+        EXPECT_NE(error2String(code), "未知错误");
+        const Chat2DataException error(code);
+        EXPECT_EQ(std::string(error.what()), "[fileService]: " + error2String(code));
+    }
+}
+
 TEST(ErrorHandlerTest, ExcelErrorsHaveDescriptionsAndServiceNames) {
     const std::array<ErrorCode, 9> codes = {{
         ErrorCode::EXCEL_INVALID_ARGUMENT, ErrorCode::EXCEL_FILE_OPEN_ERROR,
@@ -155,7 +166,7 @@ TEST(Chat2DataExceptionTest, CanReadErrorCodeWhenCaught) {
 TEST(Chat2DataExceptionTest, FormatsMessagesForEveryService) {
     const std::array<std::pair<int, const char*>, 7> messages = {{
         {199, "[userService]: 未知错误"},
-        {200, "[fileService]: 未知错误"},
+        {200, "[fileService]: 文件服务参数无效"},
         {300, "[dbService]: 未知错误"},
         {400, "[excelService]: Excel解析服务参数无效"},
         {599, "[notifyService]: 未知错误"},

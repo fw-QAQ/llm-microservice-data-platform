@@ -31,6 +31,8 @@ set(ODB_SQL_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/sql")
 set(ENTITY_NAMES
     userEntity
     sessionEntity
+    fileInfoEntity
+    worksheetEntity
 )
 
 # 保存所有手写 .cc 和生成 .cxx 源文件，以及代码生成目标依赖的全部输出文件。
@@ -39,6 +41,17 @@ set(ODB_GENERATED_FILES)
 
 # 3. 按实体名称列表逐一生成 ODB 文件，同时收集实体库需要编译的源文件。
 foreach(entity ${ENTITY_NAMES})
+    set(ENTITY_SCHEMA_OPTIONS)
+    set(ENTITY_SCHEMA_DEPENDENCIES)
+    if(entity STREQUAL "fileInfoEntity" OR entity STREQUAL "worksheetEntity")
+        # 新增固定表供人工部署，只生成创建语句，不混入删除已有表的语句。
+        list(APPEND ENTITY_SCHEMA_OPTIONS --omit-drop)
+    endif()
+    if(entity STREQUAL "worksheetEntity")
+        # 字符串业务键不是 ODB 对象主键，通过编译器扩展点生成实际级联外键。
+        list(APPEND ENTITY_SCHEMA_OPTIONS --sql-epilogue-file "${ODB_SQL_DIRECTORY}/worksheetForeignKey.sql.in")
+        list(APPEND ENTITY_SCHEMA_DEPENDENCIES "${ODB_SQL_DIRECTORY}/worksheetForeignKey.sql.in")
+    endif()
     add_custom_command(
         # OUTPUT 列出本次命令生成的所有文件。
         # 文件缺失或 DEPENDS 中的头文件更新时，构建系统会重新执行这条规则。
@@ -64,6 +77,7 @@ foreach(entity ${ENTITY_NAMES})
             --generate-query
             --generate-schema
             --schema-format sql
+            ${ENTITY_SCHEMA_OPTIONS}
             --output-dir "${ODB_CODE_DIRECTORY}"
             "${CMAKE_CURRENT_SOURCE_DIR}/${entity}.h"
 
@@ -76,6 +90,7 @@ foreach(entity ${ENTITY_NAMES})
         DEPENDS
             "${CMAKE_CURRENT_SOURCE_DIR}/${entity}.h"
             "${CMAKE_CURRENT_SOURCE_DIR}/../common/userStatus.h"
+            ${ENTITY_SCHEMA_DEPENDENCIES}
 
         # COMMENT 是构建时显示的提示；VERBATIM 保证带空格的路径作为完整参数传递。
         COMMENT "Generating MySQL ODB mapping and SQL for ${entity}"
@@ -138,7 +153,7 @@ target_compile_options(chat2_data_entities PUBLIC
 # 从模块根目录构建时，增加数据访问库；单独配置 data 仍可生成和编译实体库。
 if(TARGET chat2Data::common)
     find_package(bite_scaffold CONFIG REQUIRED)
-    add_library(chat2_data_access STATIC userData.cc sessionData.cc verifyCodeData.cc)
+    add_library(chat2_data_access STATIC userData.cc sessionData.cc verifyCodeData.cc fileData.cc worksheetData.cc)
     add_library(chat2Data::data ALIAS chat2_data_access)
     target_compile_features(chat2_data_access PUBLIC cxx_std_17)
     set_target_properties(chat2_data_access PROPERTIES CXX_EXTENSIONS OFF)
