@@ -48,6 +48,19 @@ enum class ErrorCode : int {
     FILE_BUSINESS_ERROR = 218,  // 未分类的文件业务异常。
     FILE_SESSION_INVALID = 219,  // 内部调用使用的登录会话失效。
     // 数据库子服务：300~399，命名格式 DB_xxx_xxx。
+    DB_INVALID_ARGUMENT = 300,  // 配置、标识符或参数无效。
+    DB_INVALID_SQL = 301,  // SQL 词法、类型或单语句规则无效。
+    DB_DANGEROUS_SQL = 302,  // SQL 命中禁止的数据库或危险操作。
+    DB_NOT_CONNECTED = 303,  // 数据库尚未连接或连接已经失效。
+    DB_CONNECTION_ERROR = 304,  // 客户端初始化或建立连接失败。
+    DB_QUERY_ERROR = 305,  // SQL 执行或结果读取失败。
+    DB_PREPARE_ERROR = 306,  // SQL 预编译失败。
+    DB_BIND_ERROR = 307,  // 参数数量或参数/结果绑定失败。
+    DB_TRANSACTION_ERROR = 308,  // 事务状态、提交或回滚失败。
+    DB_UNSUPPORTED_DATABASE = 309,  // 工厂未注册此数据库类型。
+    DB_FACTORY_ERROR = 310,  // 注册重复、配置类型不匹配或创建结果无效。
+    DB_JSON_ERROR = 311,  // 结果结构或 JSON 序列化失败。
+    DB_UNSUPPORTED_VALUE = 312,  // 当前五种标量类型无法表达数据库返回值。
     // Excel 解析子服务：400~499，命名格式 EXCEL_xxx_xxx。
     EXCEL_INVALID_ARGUMENT = 400,  // 文件路径、工作表名称、依赖或监听端口无效。
     EXCEL_FILE_OPEN_ERROR = 401,  // 本地文件不存在、不可读或不是有效工作簿。

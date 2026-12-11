@@ -64,3 +64,10 @@ compile_commands.json
 /chat2Data/test/svc_fileService/fileBusiness/fileBusinessTest
 /chat2Data/test/svc_fileService/rpcImpl/rpcImplTest
 /chat2Data/test/svc_fileService/rpcServer/rpcServerTest
+
+# 数据库驱动测试可执行文件。
+/chat2Data/test/svc_dbService/databaseSchema/databaseSchemaTest
+/chat2Data/test/svc_dbService/sqlValidator/sqlValidatorTest
+/chat2Data/test/svc_dbService/sqliteDatabase/sqliteDatabaseTest
+/chat2Data/test/svc_dbService/mysqlDatabase/mysqlDatabaseTest
+/chat2Data/test/svc_dbService/databaseFactory/databaseFactoryTest

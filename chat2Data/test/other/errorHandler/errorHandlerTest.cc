@@ -19,9 +19,9 @@ TEST(ErrorHandlerTest, SuccessHasZeroCodeAndExpectedDescription) {
 }
 
 TEST(ErrorHandlerTest, UndefinedCodesHaveUnknownDescription) {
-    // 排除已定义的用户、文件、Excel 和通知错误码，不能仅凭区间返回成功描述。
+    // 排除已定义的服务错误码，不能仅凭区间返回成功描述。
     for (int value = 117; value <= 799; ++value) {
-        if ((value >= 200 && value <= 219) || (value >= 400 && value <= 408)
+        if ((value >= 200 && value <= 219) || (value >= 300 && value <= 312) || (value >= 400 && value <= 408)
             || (value >= 500 && value <= 505)) {
             continue;
         }
@@ -167,7 +167,7 @@ TEST(Chat2DataExceptionTest, FormatsMessagesForEveryService) {
     const std::array<std::pair<int, const char*>, 7> messages = {{
         {199, "[userService]: 未知错误"},
         {200, "[fileService]: 文件服务参数无效"},
-        {300, "[dbService]: 未知错误"},
+        {300, "[dbService]: 数据库配置或参数无效"},
         {400, "[excelService]: Excel解析服务参数无效"},
         {599, "[notifyService]: 未知错误"},
         {600, "[aiService]: 未知错误"},
