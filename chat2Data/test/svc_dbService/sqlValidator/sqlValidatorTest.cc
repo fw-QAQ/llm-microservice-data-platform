@@ -18,9 +18,9 @@ TEST(SQLValidatorTest, NormalizationPreservesLiteralsAndSeparatesCommentedTokens
     EXPECT_EQ(result._type, SQLType::SELECT);
 
     //2.字符串内部的分号不算语句结束；独立分号后仍有片段，包括另一个分号，都按多语句输入处理。
-    EXPECT_FALSE(SQLValidator::containsMultipleStatements("SELECT 'a;b';"));
-    EXPECT_TRUE(SQLValidator::containsMultipleStatements("SELECT 1; SELECT 2;"));
-    EXPECT_TRUE(SQLValidator::containsMultipleStatements("SELECT 1;;"));
+    EXPECT_NO_THROW(SQLValidator::validate("SELECT 'a;b';"));
+    expectError([] { SQLValidator::validate("SELECT 1; SELECT 2;"); }, chat2Data::ErrorCode::DB_INVALID_SQL);
+    expectError([] { SQLValidator::validate("SELECT 1;;"); }, chat2Data::ErrorCode::DB_INVALID_SQL);
 
     //3.逐个构造缺分号、引号/注释/括号不闭合、可执行注释和空字符，预期项目校验均不通过。
     EXPECT_FALSE(SQLValidator::isValidSQL("SELECT 1"));
@@ -46,7 +46,7 @@ TEST(SQLValidatorTest, DialectsAgreeWithTheirQuoteAndCommentRules) {
     //2.MySQL 开启 ANSI_QUOTES 后双引号包住名称，名称 SLEEP 及字符串中的危险文字不能误作操作关键字。
     SQLDialect ansi;
     ansi._ansiQuotes = true;
-    EXPECT_FALSE(SQLValidator::containsDangerousKeywords("SELECT \"SLEEP\" FROM t;", ansi));
+    EXPECT_NO_THROW(SQLValidator::validate("SELECT \"SLEEP\" FROM t;", ansi));
     EXPECT_TRUE(SQLValidator::isValidSQL("SELECT 'DROP DATABASE x; 1=1';"));
 }
 
@@ -147,6 +147,35 @@ TEST(SQLValidatorTest, ExtractsCopyIndexConflictAndGroupedJoinTables) {
     EXPECT_EQ(SQLValidator::validate("ALTER TABLE old_copy RENAME TO new_copy;")._tables,
               std::vector<std::string>({"old_copy", "new_copy"}));
     EXPECT_EQ(SQLValidator::validate("DROP TABLE a, b;")._tables, std::vector<std::string>({"a", "b"}));
+}
+
+/** @brief 改写只替换实际表引用和未使用别名的限定列，字符串及普通同名列保持原文。 */
+TEST(SQLValidatorTest, RewritePreservesStringsColumnsAndAliases) {
+    //1.普通列名与表名同名时不替换，单引号数据中的表名也不替换
+    const std::string rewritten = SQLValidator::rewriteSQL(
+        "UPDATE 商品 SET 商品 = '商品' WHERE 商品.价格 > 10;", {{"商品", "`商品_temp_1`"}}, SQLDialect());
+    EXPECT_EQ(rewritten, "UPDATE `商品_temp_1` SET 商品 = '商品' WHERE `商品_temp_1`.价格 > 10;");
+    //2.AS 明确声明的别名继续用于限定列，不能改成物理副表名
+    const std::string aliased = SQLValidator::rewriteSQL(
+        "UPDATE 商品 AS 商品 SET 价格 = 1 WHERE 商品.id = 1;", {{"商品", "`副表`"}}, SQLDialect());
+    EXPECT_EQ(aliased, "UPDATE `副表` AS 商品 SET 价格 = 1 WHERE 商品.id = 1;");
+}
+
+/** @brief 区分 CREATE TABLE 与 CREATE INDEX，MySQL DROP INDEX 保留所属表，SQLite 可独立改写索引名。 */
+TEST(SQLValidatorTest, ObjectKindsAndIndexTargetsRemainAvailableToBusiness) {
+    //1.结构对象类型供业务层拒绝 AI 建表，同时保留索引创建能力
+    const SQLStatement table = SQLValidator::validate("CREATE TABLE source(id INTEGER);");
+    EXPECT_EQ(table._objectType, "TABLE");
+    const SQLStatement index = SQLValidator::validate("CREATE UNIQUE INDEX idx ON source(id);");
+    EXPECT_EQ(index._objectType, "INDEX");
+    EXPECT_EQ(index._objectName, "idx");
+    const SQLStatement dropped = SQLValidator::validate("DROP INDEX idx ON source;");
+    EXPECT_EQ(dropped._tables, std::vector<std::string>{"source"});
+    //2.SQLite 没有 ON 表名的 DROP INDEX 仍可改为本副表索引
+    SQLDialect sqlite;
+    sqlite._type = DBType::SQLITE;
+    EXPECT_EQ(SQLValidator::rewriteSQL("DROP INDEX idx;", {}, sqlite, "\"idx_temp_1\""),
+        "DROP INDEX \"idx_temp_1\";");
 }
 
 }  // namespace

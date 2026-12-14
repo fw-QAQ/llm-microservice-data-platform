@@ -1,5 +1,6 @@
 #include <bite_scaffold/log.h>
 #include <gtest/gtest.h>
+#include <gflags/gflags.h>
 
 #include "testSupport.h"
 
@@ -30,6 +31,10 @@ void expectError(const std::function<void()>& operation, chat2Data::ErrorCode co
 int main(int argc, char** argv) {
     //1.先初始化业务代码使用的日志，再初始化 gtest，避免测试调用驱动时日志环境尚未准备
     constexpr int SKIPPED_TEST_EXIT_CODE = 77;
+#if defined(__SANITIZE_ADDRESS__)
+    // brpc 协程切换的用户栈不能直接用于当前 ASan；沿用正式服务入口的 pthread 用户回调方式。
+    gflags::SetCommandLineOptionWithMode("usercode_in_pthread", "true", gflags::SET_FLAGS_DEFAULT);
+#endif
     bitelog::log_settings settings;
     settings.level = 5;
     bitelog::bitelog_init(settings);

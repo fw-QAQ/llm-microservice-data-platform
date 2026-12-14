@@ -1,31 +1,44 @@
 #pragma once
 
 #include <string>
+#include <map>
 #include <vector>
 
 #include "databaseSchema.h"
 
 namespace databaseService {
-// 告诉校验器按哪种数据库的注释、引号和转义规则读取 SQL，由驱动根据实际连接设置。
+// 保存当前连接解释引号和转义符的规则，避免校验器和数据库对同一段 SQL 的理解不同。
 struct SQLDialect {
     DBType _type = DBType::MYSQL;  // 数据库种类 MYSQL 或 SQLITE，决定哪些注释和名称引号有效。
     bool _backslashEscapes = true;  // MySQL 字符串中 true 表示反斜杠用于转义，false 表示普通字符。
     bool _ansiQuotes = false;  // MySQL 中 true 把双引号内容当作表名或列名，false 当作字符串。
 };
 
-// 保存一条 SQL 通过当前校验规则后的文本、操作类型和表引用，供驱动执行及业务层后续检查。
+// 记录通过项目校验的 SQL 文本、操作类型和引用的表，供业务层决定直接查询还是先创建副表。
 struct SQLStatement {
     std::string _sql;  // 去掉注释和首尾空白的单条 SQL，保留末尾分号和字符串内部原文，供实际执行。
     SQLType _type = SQLType::UNKNOWN;  // SELECT、UPDATE 等操作类型；WITH 按临时查询定义之后的主体分类。
-    std::vector<std::string> _tables;  // 去重的实际表引用，排除 WITH 临时查询名和结构信息函数，归属及权限另查。
+    std::vector<std::string> _tables;  // 需要考虑的表名已去重，WITH 定义的临时查询名不在其中。
+    std::string _objectType;  // 结构操作的 TABLE、INDEX 或 VIEW，普通数据操作为空。
+    std::string _renameTarget;  // 表重命名后的目标名称，业务层复制原表时要排除它。
+    std::string _objectName;  // 结构操作的第一个对象名，DROP INDEX 可据此查所属表。
 };
 
 /**
- * @brief 执行前拆分并检查 SQL，识别操作类型和实际引用的表，供 MySQL 与 SQLite 驱动共用。
+ * @brief 把 SQL 拆成单词、名称、字符串和符号，再按各自的位置判断操作类型、语句边界和引用的表。
  * @note 只检查项目支持的结构和固定危险模式，完整 SQL 语法由数据库检查，表归属与权限由业务层检查。
  */
 class SQLValidator {
 public:
+    /**
+     * @brief 按表引用的位置替换名称。例如改写表名 A 时，列 A 和字符串 'A' 保持原样。
+     * @param replacements 原表到已引用副表名称的映射；值由驱动 quoteIdentifier 生成。
+     * @param indexReplacement 结构操作对象为 INDEX 时使用的已引用索引名称，空字符串保持索引名。
+     * @throws chat2Data::Chat2DataException 不符合当前扫描和表引用规则时抛 DB_INVALID_SQL。
+     */
+    static std::string rewriteSQL(const std::string& sql,
+        const std::map<std::string, std::string>& replacements, const SQLDialect& dialect,
+        const std::string& indexReplacement = "");
     /**
      * @brief 检查单条 SQL 的执行规则，返回供驱动实际执行的文本和分析结果。
      * @param sql 待执行 SQL，要求非空且以分号结束，仅允许一条语句。
@@ -35,7 +48,7 @@ public:
      */
     static SQLStatement validate(const std::string& sql, const SQLDialect& dialect = SQLDialect());
     /**
-     * @brief 从 SQL 文本识别主体操作，WITH 定义中的 SELECT 不作为外层操作类型。
+     * @brief 识别外层操作。WITH 内部即使包含 SELECT，外层仍可能执行修改。这里只分类，不做完整校验。
      * @param sql 待分析文本，此方法不要求末尾分号，也不执行完整的危险模式和单语句检查。
      * @param dialect 读取注释、引号和转义的规则。
      * @return 支持的 SQLType；扫描失败、WITH 结构无效或操作不支持时返回 UNKNOWN。
@@ -49,14 +62,14 @@ public:
      */
     static bool isReadOnlySQL(const std::string& sql, const SQLDialect& dialect = SQLDialect());
     /**
-     * @brief 判断 SQL 文本是否属于项目能识别的修改类型，供查询与修改分类使用。
+     * @brief 识别已知的修改类型。返回 false 时也可能是无法识别，不能据此推断语句可作为查询执行。
      * @param sql 待分析的 SQL 文本。
      * @param dialect 读取注释、引号和转义的规则。
      * @return 能识别且不是查询类返回 true；查询类或 UNKNOWN 返回 false，不代表允许执行。
      */
     static bool isModifyingSQL(const std::string& sql, const SQLDialect& dialect = SQLDialect());
     /**
-     * @brief 对已经识别出的操作类型直接分类，避免驱动在 validate 之后再次扫描 SQL。
+     * @brief 已有 validate() 的分析结果时直接按类型判断，避免为区分查询和修改再次扫描整条 SQL。
      * @param type 已识别的 SQL 操作类型。
      * @return SELECT、SHOW 或 DESC 返回 true，其他类型返回 false，不读取或修改 SQL 文本。
      */
@@ -70,7 +83,7 @@ public:
     static bool isValidTableName(const std::string& name);
     /**
      * @brief 检查未加引号的单个列名，也供驱动引用表名或列名时使用。
-     * @param name 字符范围和长度与表名规则相同，但禁止数字开头。
+     * @param name 字符范围和长度与表名规则相同，允许数字开头。
      * @return 名称合法返回 true，UTF-8、长度、字符或开头不符合规则返回 false。
      */
     static bool isValidColumnName(const std::string& name);
@@ -81,21 +94,7 @@ public:
      */
     static bool isValidDatabaseName(const std::string& name);
     /**
-     * @brief 单独检查禁止的单词和组合，例如删除数据库、文件读写或项目拦截的表达式。
-     * @param sql 待检查的 SQL 文本，不把字符串或引用名称中的普通文字当作操作关键字。
-     * @param dialect 读取注释、引号和转义的规则。
-     * @return 命中固定模式或扫描失败返回 true，否则返回 false；其他执行规则仍需 validate 检查。
-     */
-    static bool containsDangerousKeywords(const std::string& sql, const SQLDialect& dialect = SQLDialect());
-    /**
-     * @brief 检查第一个独立分号之后是否还有其他片段，供拒绝多语句输入使用。
-     * @param sql 待检查文本，字符串里的分号、空白和注释不作为额外语句片段。
-     * @param dialect 读取注释、引号和转义的规则。
-     * @return 分号后仍有片段或扫描失败返回 true，否则返回 false；false 不保证 SQL 合法或有末尾分号。
-     */
-    static bool containsMultipleStatements(const std::string& sql, const SQLDialect& dialect = SQLDialect());
-    /**
-     * @brief 提取增删改查、JOIN 连接和子查询中的表名，排除开头 WITH 定义的临时查询名。
+     * @brief 找出需要访问的表。保留 JOIN 和子查询引用的实际表，排除 WITH 为查询结果起的临时名称。
      * @param sql 待分析的 SQL 文本，只执行扫描、类型识别和表引用提取，不代替 validate 的执行检查。
      * @param dialect 读取规则，也决定是否识别 SQLite 查询列、索引等结构信息的函数。
      * @return 去重且保留大小写的表引用列表；没有实际表引用时可为空。

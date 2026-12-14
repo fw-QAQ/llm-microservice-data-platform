@@ -9,7 +9,7 @@ struct sqlite3;
 namespace databaseService {
 
 /**
- * @brief 使用 SQLite 库实现同步查询、修改和事务，管理一个文件数据库或内存数据库连接。
+ * @brief 管理一条 SQLite 连接。文件下载与删除由业务层负责，驱动负责打开、执行 SQL 和关闭句柄。
  * @note 通用调用约定见 IDatabase；每次执行创建局部预编译语句，结果读完后释放语句，调用方独立持有数据。
  */
 class SQLiteDatabase : public IDatabase {
@@ -24,13 +24,15 @@ public:
     ~SQLiteDatabase() override;
     SQLiteDatabase(const SQLiteDatabase&) = delete;
     SQLiteDatabase& operator=(const SQLiteDatabase&) = delete;
-    /** @brief 读写打开数据库，允许创建文件但不创建父目录，配置外键和等待时间；失败抛 DB_CONNECTION_ERROR。 */
+    /** @brief 只读模式打开已有文件，读写模式允许新建文件。父目录须已存在，打开或探测失败抛 DB_CONNECTION_ERROR。 */
     void connect() override;
     /** @brief 关闭已有连接并清除本地连接标记，可重复调用，清理失败只记录日志。 */
     void disconnect() noexcept override;
     /** @brief 读取本地连接标记。 @return true 表示已成功打开且尚未关闭，false 表示未打开或已关闭。 */
     bool isConnected() const noexcept override;
-    /** @brief 实际读取数据库结构信息以检查文件可用性。 @return 未连接或读取失败为 false，成功为 true。 */
+    /** @brief 返回打开 SQLite 文件时使用的只读配置，true 表示只读，false 表示读写。 */
+    bool isReadOnly() const noexcept override;
+    /** @brief 读取 sqlite_schema 检查文件内容。成功返回 true，未连接或读取失败返回 false。 */
     bool testConnection() override;
     /** @brief 编译并执行单条查询，按值返回全部行和列信息，SQL、结果及异常约定见 IDatabase。 */
     QueryResult executeQuery(const std::string& sql) override;
@@ -48,12 +50,14 @@ public:
     void rollback() override;
     /** @brief 将合法的单个 name 用双引号包住并返回，非法名称抛 DB_INVALID_ARGUMENT，不要求已连接。 */
     std::string quoteIdentifier(const std::string& name) const override;
+    /** @brief 返回 SQLite 的名称引用和字符串读取规则。 */
+    SQLDialect getSQLDialect() const override;
 
 private:
-    class ParamBinder;  // 将五种参数类型绑定到当前语句。
-    class ResultReader;  // 读取列信息和每个单元格的实际类型。
+    class ParamBinder;  // 按参数位置登记值，执行前先确认数量与语句中的位置数一致。
+    class ResultReader;  // 逐行执行并读取数据，在语句释放前把值复制到返回结果。
     /**
-     * @brief 统一四种 SQL 入口的校验、预编译、参数绑定、结果读取和影响行数处理。
+     * @brief 普通 SQL 和带参数的 SQL 都先编译成语句，再按需绑定参数，最后执行并读取完整结果。
      * @param sql 待执行的单条 SQL，按 SQLite 注释、引号和转义规则校验。
      * @param params 按预编译语句参数位置排列的值，无参数时为空列表。
      * @param query true 要求查询类型且语句只读，false 要求修改类型。

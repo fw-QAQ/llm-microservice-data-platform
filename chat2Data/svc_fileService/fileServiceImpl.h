@@ -43,7 +43,7 @@ public:
     /**
      * @brief 上传并解析 Excel 文件的 RPC 接口。
      * @note 用户在智能 Excel 页面上传 .xlsx 文件时，通过请求附件接收内容，保存原文件及工作表映射。
-     *       TODO：通过数据库子服务创建各工作表对应的数据表并写入解析结果。
+     *       解析后逐表调用数据库服务导入，完成后保存工作表映射。
      */
     void UploadFile(google::protobuf::RpcController* controller,
               const chat2Data::fileService::UploadFileRequest* request,
@@ -62,7 +62,7 @@ public:
     /**
      * @brief 删除用户文件的 RPC 接口。
      * @note 用户删除文件时，清理原文件、文件信息和工作表映射，并删除相关缓存。
-     *       TODO：通过数据库子服务清理各工作表对应的动态数据表。
+     *       删除原文件前由数据库服务清理动态数据表和对应副本。
      */
     void DeleteFile(google::protobuf::RpcController* controller,
               const chat2Data::fileService::DeleteFileRequest* request,
@@ -72,7 +72,7 @@ public:
     /**
      * @brief 分页预览 Excel 工作表数据的 RPC 接口。
      * @note 文件上传成功后，前端通过此接口请求工作表数据，用于智能 Excel 页面展示和翻页。
-     *       TODO：接入数据库子服务；当前完成参数和文件检查后返回 FILE_DEPENDENCY_NOT_READY。
+     *       通过工作表映射调用数据库分页接口，后端故障继续返回具体错误。
      */
     void PreviewExcel(google::protobuf::RpcController* controller,
               const chat2Data::fileService::PreviewExcelRequest* request,
@@ -108,7 +108,7 @@ public:
               google::protobuf::Closure* done) override;
 
     /**
-     * @brief 获取 SQLite 原文件 FastDFS ID 的 RPC 接口。
+     * @brief 查询 SQLite 文件的 FastDFS ID 和原始文件名。
      * @note 供数据库子服务连接 SQLite 前下载原文件使用，根据登录会话确认用户身份和文件归属。
      */
     void GetSQLiteFile(google::protobuf::RpcController* controller,
@@ -119,7 +119,7 @@ public:
     /**
      * @brief 获取 Excel 各工作表对应数据库表名的 RPC 接口。
      * @note 供后续查询和处理 Excel 数据时定位对应的数据表；请求中的登录会话用于检查文件归属。
-     *       TODO：接入数据库子服务创建动态表；当前返回已保存的预分配表名。
+     *       返回上传完成后保存的实际动态表名。
      */
     void GetWorksheetDBTables(google::protobuf::RpcController* controller,
               const chat2Data::fileService::GetWorksheetDBTablesRequest* request,

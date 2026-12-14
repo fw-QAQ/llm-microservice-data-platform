@@ -61,6 +61,18 @@ enum class ErrorCode : int {
     DB_FACTORY_ERROR = 310,  // 注册重复、配置类型不匹配或创建结果无效。
     DB_JSON_ERROR = 311,  // 结果结构或 JSON 序列化失败。
     DB_UNSUPPORTED_VALUE = 312,  // 当前五种标量类型无法表达数据库返回值。
+    DB_CONNECTION_NOT_FOUND = 313,  // 数据库连接不存在。
+    DB_ACCESS_DENIED = 314,  // 无权访问数据库连接或数据表。
+    DB_READ_ONLY = 315,  // 只读连接不允许修改。
+    DB_RPC_ERROR = 316,  // 数据库依赖服务调用失败。
+    DB_LOCAL_FILE_ERROR = 317,  // SQLite本地文件操作失败。
+    DB_COPY_ERROR = 318,  // 创建数据表副本失败。
+    DB_RPC_START_ERROR = 319,  // 数据库RPC启动失败。
+    DB_REGISTER_ERROR = 320,  // 数据库服务注册或发现失败。
+    DB_BUSINESS_ERROR = 321,  // 数据库业务处理失败。
+    DB_SESSION_INVALID = 322,  // 数据库操作会话无效。
+    DB_SERVER_NOT_RUNNING = 323,  // 数据库服务未运行。
+    DB_CLEANUP_ERROR = 324,  // 数据库资源清理未完成。
     // Excel 解析子服务：400~499，命名格式 EXCEL_xxx_xxx。
     EXCEL_INVALID_ARGUMENT = 400,  // 文件路径、工作表名称、依赖或监听端口无效。
     EXCEL_FILE_OPEN_ERROR = 401,  // 本地文件不存在、不可读或不是有效工作簿。

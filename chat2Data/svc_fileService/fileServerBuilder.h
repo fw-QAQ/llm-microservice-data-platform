@@ -40,6 +40,8 @@ public:
     FileServerBuilder& setWatchServices(const std::vector<std::string>& serviceNames);
     /** @brief 设置身份验证和 Excel 解析所调用的服务名，默认 userService/ExcelParserService。 */
     FileServerBuilder& setDependencyServices(const std::string& userService, const std::string& excelService);
+    /** @brief 设置动态表和 SQLite 清理所调用的数据库服务名，须包含在发现列表。 */
+    FileServerBuilder& setDatabaseServiceName(const std::string& serviceName);
     /** @brief 设置上传文件的大小上限（字节）和服务调用超时（毫秒），由 FileBusiness 检查参数。 */
     FileServerBuilder& setBusinessLimits(std::size_t maxFileBytes, int rpcTimeoutMs);
     /**
@@ -59,9 +61,10 @@ private:
     int _port = 9004;  // RPC 监听端口。
     RegisterCenterConfig _registerConfig;  // 注册和公布地址。
     std::string _etcdAddr;  // 服务发现地址。
-    std::vector<std::string> _watchServices = {"userService", "ExcelParserService"};  // 监控服务集合。
+    std::vector<std::string> _watchServices = {"userService", "ExcelParserService", "DataBaseService"};  // 监控服务集合。
     std::string _userServiceName = "userService";  // 内部接口的身份查询服务。
     std::string _excelServiceName = "ExcelParserService";  // 工作簿解析服务。
+    std::string _dbServiceName = "DataBaseService";  // 动态表与连接清理服务。
     std::size_t _maxFileBytes = 10 * 1024 * 1024;  // 与前端默认一致的 10 MiB 上限。
     int _rpcTimeoutMs = 30000;  // 依赖调用超时，毫秒。
     std::shared_ptr<FileServer> _builtServer;  // 成功实例，避免重复监听和初始化 SDK。

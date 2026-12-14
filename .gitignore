@@ -71,3 +71,8 @@ compile_commands.json
 /chat2Data/test/svc_dbService/sqliteDatabase/sqliteDatabaseTest
 /chat2Data/test/svc_dbService/mysqlDatabase/mysqlDatabaseTest
 /chat2Data/test/svc_dbService/databaseFactory/databaseFactoryTest
+
+/chat2Data/test/svc_dbService/dbBusiness/dbBusinessTest
+/chat2Data/test/svc_dbService/rpcImpl/rpcImplTest
+/chat2Data/test/svc_dbService/mysqlBusiness/mysqlBusinessTest
+/chat2Data/test/svc_dbService/rpcServer/rpcServerTest

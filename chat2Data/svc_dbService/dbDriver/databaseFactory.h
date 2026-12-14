@@ -11,12 +11,12 @@
 namespace databaseService {
 
 /**
- * @brief 保存数据库类型与创建函数的对应关系，供业务层按配置创建 MySQL 或 SQLite 驱动。
- * @note 注册和查找过程有锁保护；创建出的驱动仍由调用方独占，工厂不管理连接池或自动建立连接。
+ * @brief 按数据库类型找到对应的创建函数。例如选择 SQLITE 时，工厂会把 SQLiteConfig 交给 SQLiteDatabase。
+ * @note 多个线程可以共用工厂。每次创建都返回独立驱动，调用方负责打开并管理自己的连接。
  */
 class DatabaseFactory {
 public:
-    // 创建函数接收配置基类引用，返回调用方独占的驱动；具体函数负责确认配置的实际类型。
+    // 注册时保存创建函数，调用时才检查配置类型并创建驱动。返回的独占指针交给业务层管理。
     using Creator = std::function<std::unique_ptr<IDatabase>(const DBConfig&)>;
 
     /** @brief 获取进程内共用的工厂。 @return 首次调用时完成内置驱动注册，后续返回同一工厂引用。 */
@@ -29,7 +29,7 @@ public:
      */
     void registerDriver(DBType type, const Creator& creator);
     /**
-     * @brief 选择对应创建函数，构造一个尚未连接数据库的驱动。
+     * @brief 按类型创建驱动。拿到对象后还要调用 connect()，成功后才能把连接登记到管理器。
      * @param type 已注册的数据库类型。
      * @param config 与 type 对应的配置，内置类型分别要求 MySQLConfig 或 SQLiteConfig。
      * @return 非空独占指针，调用方随后调用 connect 建立连接。

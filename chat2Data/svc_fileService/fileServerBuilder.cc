@@ -80,6 +80,14 @@ FileServerBuilder& FileServerBuilder::setDependencyServices(const std::string& u
     return *this;
 }
 
+FileServerBuilder& FileServerBuilder::setDatabaseServiceName(const std::string& serviceName) {
+    if (_builtServer) {
+        throw chat2Data::Chat2DataException(chat2Data::ErrorCode::FILE_INVALID_ARGUMENT);
+    }
+    _dbServiceName = serviceName;
+    return *this;
+}
+
 FileServerBuilder& FileServerBuilder::setBusinessLimits(std::size_t maxFileBytes, int rpcTimeoutMs) {
     if (_builtServer) {
         throw chat2Data::Chat2DataException(chat2Data::ErrorCode::FILE_INVALID_ARGUMENT);
@@ -107,7 +115,7 @@ std::shared_ptr<FileServer> FileServerBuilder::build() {
         channels->setWatch(serviceName);
     }
     auto business = std::make_shared<FileBusiness>(fileData, worksheetData, channels,
-        _userServiceName, _excelServiceName, _maxFileBytes, _rpcTimeoutMs);
+        _userServiceName, _excelServiceName, _maxFileBytes, _rpcTimeoutMs, _dbServiceName);
 
     //2.启动前初始化进程级 SDK，失败交给项目异常，局部服务器负责已完成阶段的回收
     auto server = std::make_shared<FileServer>();

@@ -219,14 +219,15 @@ message GetSQLiteFileRequest {
 }
 
 message GetSQLiteFileResult {
-  string fdfsFileId = 1;                // FastDFS文件ID
+  string fdfsFileId = 1;             // 数据库服务直接下载所用的 FastDFS ID
+  string file_name = 2;              // 原始文件名，含 .db 后缀
 }
 
 message GetSQLiteFileResponse {
   string request_id = 1;             // 请求ID
   int32 error_code = 2;              // 错误码
   string error_msg = 3;              // 错误信息
-  GetSQLiteFileResult result = 4;    // SQLite 原文件的 FastDFS ID
+  GetSQLiteFileResult result = 4;    // SQLite 文件信息
 }
 
 /////////////////////// 获取Worksheet数据库表名列表 ///////////////////////
@@ -255,15 +256,15 @@ service FileService {
   // 获取指定文件详情的 RPC 接口，供页面展示文件名称、大小、上传时间和后缀。
   rpc GetFileInfo(GetFileInfoRequest) returns (GetFileInfoResponse);
   // 上传并解析 Excel 文件的 RPC 接口，接收智能 Excel 页面上传的 .xlsx 内容并保存工作表映射。
-  // TODO：接入数据库子服务创建动态数据表并写入解析结果。
+  // 解析后调用数据库子服务创建动态数据表并导入，完成后保存工作表映射。
   rpc UploadFile(UploadFileRequest) returns (UploadFileResponse);
   // 下载用户原始文件的 RPC 接口；用户点击下载时，通过响应附件取得完整文件内容。
   rpc DownloadFile(DownloadFileRequest) returns (DownloadFileResponse);
   // 删除用户文件的 RPC 接口，清理原文件、文件信息、工作表映射及缓存。
-  // TODO：接入数据库子服务清理工作表对应的动态数据表。
+  // 删除原文件前调用数据库子服务清理工作表原表和副表。
   rpc DeleteFile(DeleteFileRequest) returns (DeleteFileResponse);
   // 分页预览 Excel 工作表数据的 RPC 接口，供智能 Excel 页面展示上传后的文件数据。
-  // TODO：接入数据库子服务；当前完成文件和参数检查后返回 FILE_DEPENDENCY_NOT_READY。
+  // 完成文件和参数检查后，通过数据库子服务返回原表分页数据。
   rpc PreviewExcel(PreviewExcelRequest) returns (PreviewExcelResponse);
   // 获取当前用户文件列表的 RPC 接口，供页面展示文件信息及关联的聊天会话 ID。
   rpc GetFileList(GetFileListRequest) returns (GetFileListResponse);
@@ -273,9 +274,9 @@ service FileService {
   rpc HandleFileChatSessionMap(HandleFileChatSessionMapRequest) returns (HandleFileChatSessionMapResponse);
   // 上传 SQLite 数据库文件的 RPC 接口，保存智能 DB 页面上传的 .db 文件供后续数据库连接使用。
   rpc UploadSQLiteFile(UploadSQLiteFileRequest) returns (UploadSQLiteFileResponse);
-  // 获取 SQLite 原文件 FastDFS ID 的 RPC 接口，供数据库子服务下载文件后连接 SQLite。
+  // 核对 SQLite 文件归属，返回 FastDFS ID 和原始文件名。
   rpc GetSQLiteFile(GetSQLiteFileRequest) returns (GetSQLiteFileResponse);
   // 获取 Excel 各工作表对应数据库表名的 RPC 接口，供后续查询和处理工作表数据时定位数据表。
-  // TODO：接入数据库子服务创建动态表；当前返回已保存的预分配表名。
+  // 返回当前保存的工作表动态表名；上传完成时对应物理表已导入。
   rpc GetWorksheetDBTables(GetWorksheetDBTablesRequest) returns (GetWorksheetDBTablesResponse);
 }

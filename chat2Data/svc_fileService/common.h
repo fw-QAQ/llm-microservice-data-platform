@@ -19,7 +19,7 @@ struct FileInfo {
 struct WorksheetInfo {
     std::string _fileId;  // 映射所属文件 ID。
     std::string _worksheetName;  // 保留 Excel 中的原始 worksheet 名称。
-    std::string _dbTableName;  // 分配的表名；存储服务暂缓期间不表示物理表已创建。
+    std::string _dbTableName;  // 数据库动态表名；上传完成时对应的物理表已导入。
 };
 
 }  // namespace fileService

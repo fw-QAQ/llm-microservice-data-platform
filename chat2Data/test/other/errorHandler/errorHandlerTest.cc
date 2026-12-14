@@ -21,7 +21,7 @@ TEST(ErrorHandlerTest, SuccessHasZeroCodeAndExpectedDescription) {
 TEST(ErrorHandlerTest, UndefinedCodesHaveUnknownDescription) {
     // 排除已定义的服务错误码，不能仅凭区间返回成功描述。
     for (int value = 117; value <= 799; ++value) {
-        if ((value >= 200 && value <= 219) || (value >= 300 && value <= 312) || (value >= 400 && value <= 408)
+        if ((value >= 200 && value <= 219) || (value >= 300 && value <= 324) || (value >= 400 && value <= 408)
             || (value >= 500 && value <= 505)) {
             continue;
         }

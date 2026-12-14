@@ -3,12 +3,13 @@
 #include <string>
 
 #include "databaseSchema.h"
+#include "sqlValidator.h"
 
 namespace databaseService {
 
 /**
- * @brief 统一 MySQL 和 SQLite 的连接、SQL 执行及事务接口，供业务层选择具体数据库驱动。
- * @note 方法同步执行；一个实例同一时刻由一个调用方使用，事务中的操作必须使用同一实例和连接。
+ * @brief 业务层通过同一套接口使用 MySQL 和 SQLite。表名如何加引号、参数如何绑定由具体驱动处理。
+ * @note 每个实例同一时刻只供一个调用方使用。事务属于连接，中途换实例会让后续 SQL 脱离原事务。
  *       调用前初始化 bitelog 日志。表副本的归属和访问权限由业务层确认，驱动不自动复制原表。
  *       执行接口要求以分号结束的单条 SQL；失败抛 Chat2DataException，不交付部分读取的结果。
  *       QueryResult 按值返回并自行保存结果数据，查询完成后不依赖数据库原生结果句柄。
@@ -24,8 +25,10 @@ public:
     virtual void connect() = 0;
     /** @brief 关闭连接并放弃未提交事务；可重复调用，不抛异常，清理失败仅记录日志。 */
     virtual void disconnect() noexcept = 0;
-    /** @brief 读取驱动保存的连接状态。 @return 本地标记为已连接返回 true，不执行实际探测。 */
+    /** @brief 读取驱动记录的状态。true 只表示本地尚未发现断开，要确认数据库仍可用需调用 testConnection()。 */
     virtual bool isConnected() const noexcept = 0;
+    /** @brief 读取驱动的只读配置。返回 true 时业务层拒绝写入，false 时仍受数据库权限限制。 */
+    virtual bool isReadOnly() const noexcept = 0;
     /**
      * @brief 实际探测数据库是否可用，不自动重新连接。
      * @return 探测成功返回 true，未连接或探测失败返回 false。
@@ -47,7 +50,7 @@ public:
      */
     virtual QueryResult executeUpdate(const std::string& sql) = 0;
     /**
-     * @brief 先编译查询，再绑定数据参数并完整读取结果，参数值不拼接到 SQL 文本中。
+     * @brief 先编译带占位符的查询，再按位置绑定值。参数里的引号会作为数据传入，查询结构保持不变。
      * @param sql 以分号结束的单条查询，使用数据库支持的参数占位符，不用占位符替代表名或列名。
      * @param params 按数据库参数位置顺序排列的值，数量必须与预编译语句的参数数量相同。
      * @return 独立保存列信息和全部数据行的结果对象，零行也是正常查询结果。
@@ -71,7 +74,7 @@ public:
     /**
      * @brief 提交当前连接上已经开启的事务，不自动重试写入或提交。
      * @throws chat2Data::Chat2DataException 未连接抛 DB_NOT_CONNECTED，无事务或提交失败抛 DB_TRANSACTION_ERROR。
-     * @note 提交失败不保证修改未生效，调用方须按具体驱动的连接状态处理。
+     * @note 服务器可能已提交但响应在途中丢失。提交报错时先确认结果，直接重试可能重复写入。
      */
     virtual void commit() = 0;
     /**
@@ -80,12 +83,14 @@ public:
      */
     virtual void rollback() = 0;
     /**
-     * @brief 校验单个表名或列名，并加上当前数据库使用的名称引号。
+     * @brief 为单个表名或列名加上数据库要求的引号。预编译占位符只能传值，不能用来传表名。
      * @param name 一个符合项目列名规则的名称，不包含已有引号；db.table 路径由调用方逐段引用后用点连接。
      * @return MySQL 返回反引号包住的名称，SQLite 返回双引号包住的名称，不要求已建立连接。
      * @throws chat2Data::Chat2DataException 名称不符合规则时抛 DB_INVALID_ARGUMENT。
      */
     virtual std::string quoteIdentifier(const std::string& name) const = 0;
+    /** @brief 返回实际连接的 SQL 引号和转义规则，供业务分析与驱动执行保持一致；调用时持有连接操作锁。 */
+    virtual SQLDialect getSQLDialect() const = 0;
 };
 
 }  // namespace databaseService

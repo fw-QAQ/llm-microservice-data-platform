@@ -13,7 +13,7 @@ find_package(Threads REQUIRED)
 add_library(chat2_data_file_business STATIC fileBusiness.cc)
 add_library(chat2Data::fileBusiness ALIAS chat2_data_file_business)
 target_include_directories(chat2_data_file_business PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
-target_link_libraries(chat2_data_file_business PUBLIC chat2Data::data chat2Data::proto)
+target_link_libraries(chat2_data_file_business PUBLIC chat2Data::data chat2Data::proto Threads::Threads)
 add_dependencies(chat2_data_file_business chat2_data_proto_codegen)
 
 add_library(chat2_data_file_rpc STATIC fileServiceImpl.cc)

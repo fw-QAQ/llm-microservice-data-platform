@@ -35,29 +35,32 @@ cmake --build build/fileRelease --target chat2_data_odb_codegen --parallel 2
   Excel 服务负责下载和清理自身的临时文件，文件服务不另外落盘，也不依赖共享挂载。
   表名由规范化 worksheet 名称加 UUID 构成，原始 worksheet 名称另行保存。
 - SQLite 的上传协议没有元数据文件 ID，`UploadSQLiteFile` 根据附件实际大小一次生成元数据，
-  上传原始二进制内容；不解析数据库、不关联聊天。`GetSQLiteFile` 返回 FastDFS ID，不返回本地路径。
+  上传原始二进制内容；不解析数据库、不关联聊天。`GetSQLiteFile` 返回 FastDFS ID 和原始文件名，供数据库服务直接下载。
 - 普通用户接口由已经鉴权的网关注入可信 `user_id`；文件业务层核对记录归属。
   没有 `user_id` 的 `GetSQLiteFile`、`GetWorksheetDBTables` 使用用户服务的 `IsSessionValid`
   取得登录会话归属。登录 `session_id` 与聊天 `chat_session_id` 不混用。
 - 已经保存上传内容的文件不能再次写入新的 FastDFS ID，失败的请求只清理本次上传的文件。
   解析失败会尝试清除本次保存的 ID 并删除上传的文件，处理失败时记录文件 ID 和 FastDFS ID。
-- 删除先处理 FastDFS，再删除固定表记录及级联映射，最后分别失效两类缓存。
+- 删除先调用数据库服务清理动态表或 SQLite 下载连接，再处理 FastDFS，元数据采用延迟双删：先删除文件和工作表映射缓存，再删除固定表记录及级联映射，
+  等待 500 毫秒后再次删除这两类缓存，请求在第二次删除完成后返回成功。
+  首次缓存删除失败时不继续删除数据库；第二次缓存删除失败时报告异常，此时数据库记录已经删除。
   SDK 对远端已不存在返回删除完成，因此 FastDFS 已删、数据库删除失败的情况可重试。
   多个系统之间不提供原子事务；进程异常终止时不自动执行跨系统恢复。
 - 缓存键为 `file:<fileId>`、`worksheet:<fileId>`。Hash 字段分别用 JSON 编码，固定三天 TTL。
-  读缓存未命中才查 DB 并回填；写 DB 提交后删除缓存，普通读取不续期。
-  缓存损坏或后端故障抛项目异常，缓存失效失败明确返回数据库可能已经提交的错误。
+  读缓存未命中才查 DB 并回填；保存和更新在 DB 提交后删除缓存，删除文件采用上述延迟双删，普通读取不续期。
+  缓存损坏或后端故障抛项目异常；缓存清理失败时，数据库是否已经修改取决于失败发生的业务阶段。
 
 ## 暂缓接口
 
-依赖数据库子服务和 AI 子服务的位置均有 TODO：
+数据库依赖已接入，上传在解析后调用 ImportExcelData 建表导入，全部成功才提交映射。
+失败尝试删除本次表；清理 RPC 失败时保留映射和原文件供再次删除定位。
+PreviewExcel 先检查文件归属，再按映射调用 GetTableData 返回原始工作表的分页数据。
+SQLite 删除通过现有 DisconnectDatabase 的可选业务 file_id 请求后端回收本地文件，网页不传本地路径。
 
-- Excel worksheet 动态建表、数据入库及删除物理表暂缓。当前上传成功表示原文件、解析和映射
-  元数据完成，`GetWorksheetDBTables` 返回预分配名称，不代表动态物理表已创建。
-- `PreviewExcel` 校验文件、归属和分页参数后，返回 `FILE_DEPENDENCY_NOT_READY`。
+AI 子服务相关功能继续暂缓：
 - `HandleFileChatSessionMap` 在 AI 服务能够验证聊天会话前不写入未验证关联，返回同一未就绪错误。
 
-网关的文件 HTTP 转发仍属于后续衔接范围；本服务提供可测试的 RPC，不代表前端全部流程已打通。
+网关已有文件 HTTP 转发；聊天关联仍等待 AI 服务。数据库服务注册名默认 DataBaseService，可用 --db_service 覆盖。
 
 ## 构建与运行
 
@@ -75,7 +78,7 @@ gflags 从 `FLAGS_mysql_password`、`FLAGS_redis_password` 环境变量读取认
 SIGINT/SIGTERM 由主线程处理，退出时先停止监听并等待全部 RPC，再停止发现并释放 FastDFS。
 构建器每进程仅构建一个文件服务器，独占 SDK 的进程级状态；成功后重复 build 返回同一实例。
 
-外部脚手架需要 `patches/fdfsLifecycle.patch`：初始化失败抛异常，删除不存在的对象视为成功。
+外部脚手架需要 `patches/fdfsLifecycle.patch`：初始化失败抛异常，关停时释放连接池，删除不存在的对象视为成功。
 它与原有 RPC 工厂补丁一起保存在业务仓库，本机已更新 Release 安装包。
 
 ## 测试
@@ -95,6 +98,7 @@ ctest --test-dir build/fileRelease -R 'chat2_data_(file_.*|error_handler)_test' 
 测试账号需有创建、删除测试 schema 的权限，不使用业务数据库或清空 Redis。
 没有提供认证环境变量时后端测试明确跳过，跳过不代表验证通过。
 
-测试覆盖事务更新与回滚、实际外键、固定 TTL、缓存故障、上传竞争、解析失败补偿、权限隔离、
+测试用例包含事务更新与回滚、实际外键、固定 TTL、缓存故障、上传竞争、解析失败补偿、权限隔离、
 二进制附件、全部 11 个 RPC 的失败响应、未就绪接口、真实注册和监听端口回收。
+删除业务用例包含首次缓存清理失败时保留数据库记录，以及延迟第二次删除清理期间回填的文件和映射缓存。
 业务测试使用真实 Excel RPC，用户服务使用只实现会话校验的测试服务器。

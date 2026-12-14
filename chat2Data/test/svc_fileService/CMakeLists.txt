@@ -5,7 +5,7 @@ target_include_directories(chat2_data_file_test_support PUBLIC "${CMAKE_CURRENT_
 target_compile_definitions(chat2_data_file_test_support PRIVATE
     FILE_TEST_SQL_DIRECTORY="${CMAKE_CURRENT_SOURCE_DIR}/../../data/sql")
 target_link_libraries(chat2_data_file_test_support PUBLIC
-    chat2Data::fileServer chat2Data::excelRpc OpenXLSX::OpenXLSX GTest::gtest Threads::Threads)
+    chat2Data::fileServer chat2Data::dbRpc chat2Data::excelRpc OpenXLSX::OpenXLSX GTest::gtest Threads::Threads)
 
 foreach(component IN ITEMS fileData worksheetData fileBusiness rpcImpl rpcServer)
     add_executable(chat2_data_file_${component}_test "${component}/${component}Test.cc")

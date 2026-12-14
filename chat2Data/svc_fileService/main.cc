@@ -19,6 +19,7 @@ DEFINE_string(service_name, "FileService", "文件子服务注册名称");
 DEFINE_string(service_addr, "172.18.0.2:9004", "向其他服务公布的 host:port 地址");
 DEFINE_string(etcd_addr, "http://dev-etcd:2379", "服务注册与发现地址");
 DEFINE_string(user_service, "userService", "内部身份查询使用的用户服务名");
+DEFINE_string(db_service, "DataBaseService", "动态表与 SQLite 连接清理服务名");
 DEFINE_string(excel_service, "ExcelParserService", "工作簿解析服务名");
 DEFINE_string(mysql_host, "dev-mysql", "MySQL 主机");
 DEFINE_int32(mysql_port, 3306, "MySQL 端口");
@@ -108,7 +109,8 @@ int main(int argc, char* argv[]) {
         fileService::FileServerBuilder builder;
         auto server = builder.setMysqlConfig(mysql).setRedisConfig(redis).setFastDFSConfig(fdfs)
             .setPort(FLAGS_listen_port).setRegisterCenterConfig(registry).setEtcdAddr(FLAGS_etcd_addr)
-            .setWatchServices({FLAGS_user_service, FLAGS_excel_service})
+            .setWatchServices({FLAGS_user_service, FLAGS_excel_service, FLAGS_db_service})
+            .setDatabaseServiceName(FLAGS_db_service)
             .setDependencyServices(FLAGS_user_service, FLAGS_excel_service)
             .setBusinessLimits(FLAGS_max_file_bytes, FLAGS_rpc_timeout_ms).build();
         server->start();

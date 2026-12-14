@@ -11,7 +11,7 @@ namespace databaseService {
 
 // 可创建的数据库驱动种类，用于工厂选择配置和 SQL 校验规则。
 enum class DBType { MYSQL, SQLITE };
-// SQL 的主体操作类型；UNKNOWN 表示无法识别，WITH 按定义之后的操作分类，DESCRIBE 归为 DESC。
+// SQL 按真正执行的操作分类。例如 WITH 中先查询再在外层 UPDATE，整条语句按 UPDATE 处理。
 enum class SQLType { SELECT,
     SHOW,
     DESC,
@@ -22,10 +22,10 @@ enum class SQLType { SELECT,
     TRUNCATE,
     CREATE,
     DROP, ALTER, UNKNOWN };
-// 数据参数和结果单元格的类型；NULL_VALUE 表示数据库 NULL，与空字符串和数字 0 区分。
+// 参数和查询结果共用一套类型标记。例如空单元格用 NULL_VALUE，输入空文本则用 STRING。
 enum class ParamType { NULL_VALUE, INT, DOUBLE, STRING, BOOL };
 
-// 数据库连接配置的公共接口，工厂通过基类引用接收配置，具体驱动检查各自的配置内容。
+// 工厂通过这个基类接收不同配置，先核对配置与驱动是否匹配，再由具体驱动检查字段。
 struct DBConfig {
     /** @brief 允许通过配置基类指针释放具体配置对象。 */
     virtual ~DBConfig() = default;
@@ -58,9 +58,10 @@ struct MySQLConfig : DBConfig {
     bool validConfig() const override;
 };
 
-// 保存 SQLite 文件位置，驱动打开文件或创建当前连接独享的内存数据库时使用。
+// 文件路径指向本地数据库。使用 :memory: 时，两个连接即使配置相同，也各自拥有独立的数据。
 struct SQLiteConfig : DBConfig {
     std::string _filePath;  // 数据库文件路径；:memory: 创建当前连接独占的内存数据库。
+    bool _readonly = false;  // true 以只读方式打开现有文件，false 保留读写和允许创建的行为。
 
     /** @brief 检查路径文本。 @return 非空且不含空字符返回 true；文件能否打开由连接过程确认。 */
     bool validConfig() const override;
@@ -94,7 +95,7 @@ struct TableInfo {
 };
 
 /**
- * @brief 用统一类型保存预编译参数或查询结果单元格，区分 NULL、整数、浮点数、字符串和布尔值。
+ * @brief 用同一种对象保存传给数据库的参数和读回的单元格，类型标记决定绑定和输出方式。
  * @note 各构造函数复制保存传入值；整数统一使用有符号 64 位范围，字符串保留字节长度和内部空字符。
  *       转换方法用于读取或转换当前值，转换失败使用各方法约定的默认值，不改变原始类型。
  */
@@ -152,20 +153,20 @@ private:
     bool _boolValue = false;  // BOOL 类型的值，true 为真，false 为假。
 };
 
-// 按预编译语句参数位置排列的一组值，驱动按顺序绑定。
+// 按占位符顺序保存参数。例如 WHERE id = ? AND name = ? 要依次放入编号和姓名。
 using PreparedParams = std::vector<PreparedParam>;
-// 一行查询数据，单元格顺序与 QueryResult 中的列名顺序一致。
+// 一行的值按列顺序排列，_columnNames 中下标为 i 的列对应这一行下标为 i 的单元格。
 using ResultRow = std::vector<PreparedParam>;
 
 /**
- * @brief 独立保存一次 SQL 的列信息、全部数据行和执行状态，供调用方读取或转换为 JSON。
+ * @brief 保存一次执行得到的列、行和状态。即使查询没有匹配的行，页面仍可用列信息显示表头。
  * @note 容器自行管理内存，驱动按值返回此对象；不保存数据库游标或原生结果句柄，不依赖连接继续存活。
  */
 struct QueryResult {
     std::vector<std::string> _columnNames;  // 结果列名，零行查询也保留。
     std::vector<std::string> _columnTypes;  // 对应列的数据库类型，表达式可为 UNKNOWN。
     std::vector<ResultRow> _rows;  // 每行单元格与列名一一对应，NULL 与空串独立保存。
-    std::uint64_t _affectedRows = 0;  // 修改操作报告的影响行数；查询及 DDL 为 0。
+    std::uint64_t _affectedRows = 0;  // 数据修改影响的行数。查询和建表等结构操作为 0。
     bool _success = false;  // true 表示驱动完整执行成功，false 为默认或上层组织的失败状态。
     std::string _error;  // 供上层组织失败结果；驱动操作失败直接抛异常。
 

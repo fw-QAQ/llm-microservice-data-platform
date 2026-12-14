@@ -13,7 +13,7 @@
 namespace databaseService {
 
 bool MySQLConfig::validConfig() const {
-    //1.检查必填字段、端口范围、超时秒数和连接池预留范围，数据库名复用统一名称规则
+    //1.先排除缺少必填项或超出范围的配置。这里不发起网络连接，账号能否登录由 connect() 确认
     if (_host.empty() || _user.empty() || _charset.empty() || _port == 0 || _port > 65535
         || _minPoolSize > _maxPoolSize || _maxPoolSize == 0 || _connectTimeoutSeconds == 0
         || _readTimeoutSeconds == 0 || _writeTimeoutSeconds == 0
@@ -21,7 +21,7 @@ bool MySQLConfig::validConfig() const {
         return false;
     }
 
-    //2.客户端接口以空字符结尾读取这些字段，拒绝内部空字符，避免配置只被读取一部分。
+    //2.MySQL 客户端遇到空字符就停止读取。若地址或密码中间含有空字符，实际使用的内容会比配置短
     for (const std::string& value : {_host, _user, _password, _charset}) {
         if (value.find('\0') != std::string::npos) {
             return false;
@@ -46,6 +46,7 @@ bool MySQLConfig::validConfig() const {
 }
 
 bool SQLiteConfig::validConfig() const {
+    // SQLite 接口也用空字符判断路径结尾。这里只检查路径文本，文件权限和内容由打开时的探测确认。
     return !_filePath.empty() && _filePath.find('\0') == std::string::npos;
 }
 
@@ -58,7 +59,7 @@ PreparedParam::PreparedParam(unsigned long value) : PreparedParam(static_cast<un
 PreparedParam::PreparedParam(long long value) : _type(ParamType::INT), _intValue(value) {}
 
 PreparedParam::PreparedParam(unsigned long long value) : _type(ParamType::INT) {
-    // 项目统一使用有符号 64 位整数，超出范围直接上报，不能截断或改变数值后继续绑定。
+    // 无符号整数可能比有符号 64 位整数的上限更大。先检查范围，避免转换后变成负数。
     if (value > static_cast<unsigned long long>(std::numeric_limits<std::int64_t>::max())) {
         throw chat2Data::Chat2DataException(chat2Data::ErrorCode::DB_INVALID_ARGUMENT);
     }
@@ -66,7 +67,7 @@ PreparedParam::PreparedParam(unsigned long long value) : _type(ParamType::INT) {
 }
 
 PreparedParam::PreparedParam(double value) : _type(ParamType::DOUBLE), _doubleValue(value) {
-    // 只保存有限值，使数据库绑定和 JSON 输出使用相同的数据范围。
+    // NaN 和无穷值无法按普通 JSON 数字返回。在保存参数时就拒绝，避免数据库写入和采样结果不一致。
     if (!std::isfinite(value)) {
         throw chat2Data::Chat2DataException(chat2Data::ErrorCode::DB_INVALID_ARGUMENT);
     }
@@ -93,12 +94,13 @@ std::int64_t PreparedParam::asInt() const {
         return _boolValue ? 1 : 0;
     }
     if (_type == ParamType::DOUBLE) {
-        // ldexp(1.0, 63) 精确构造 2^63；double 无法精确表示 INT64_MAX，因此采用上界不包含的检查。
+        // double 无法精确表示最大的 64 位有符号整数。用 ldexp 算出能精确表示的 2 的 63 次方作为上界。
+        // 最小值恰好是负的 2 的 63 次方，可以取到下界，不能取到上界。
         const double upperBound = std::ldexp(1.0, 63);
         return _doubleValue >= -upperBound && _doubleValue < upperBound
             ? static_cast<std::int64_t>(_doubleValue) : 0;
     }
-    //2.字符串使用固定地区规则解析，std::ws 消耗末尾空白，确认已到结尾才接受整个转换。
+    //2.按固定格式读取字符串。std::ws 跳过末尾空白后还要检查是否读完，例如 12abc 不能当成 12
     if (_type == ParamType::STRING) {
         std::istringstream input(_stringValue);
         input.imbue(std::locale::classic());
@@ -121,7 +123,7 @@ double PreparedParam::asDouble() const {
     if (_type == ParamType::BOOL) {
         return _boolValue ? 1.0 : 0.0;
     }
-    //2.字符串必须完整解析且结果有限，其他内容返回默认值，原始单元格保持不变。
+    //2.字符串必须能完整转成有限的浮点数。失败时返回默认值，保留原始文本供其他读取方式使用
     if (_type == ParamType::STRING) {
         std::istringstream input(_stringValue);
         input.imbue(std::locale::classic());
@@ -134,7 +136,7 @@ double PreparedParam::asDouble() const {
 }
 
 std::string PreparedParam::asString() const {
-    //1.字符串返回原文，整数和布尔值按固定文本形式输出，SQL NULL 最后返回空串
+    //1.按字符串协议转换单元格。SQL NULL 和空字符串在这里都会变成空串，需要区分时应先调用 isNull()
     if (_type == ParamType::STRING) {
         return _stringValue;
     }
@@ -144,7 +146,7 @@ std::string PreparedParam::asString() const {
     if (_type == ParamType::BOOL) {
         return _boolValue ? "true" : "false";
     }
-    //2.浮点数使用固定地区规则和足够往返解析的有效位数，避免输出受小数点地区设置影响。
+    //2.统一小数点写法并保留足够的有效数字，避免同一个值在不同机器上输出不同，或转回数字时丢失精度
     if (_type == ParamType::DOUBLE) {
         std::ostringstream output;
         output.imbue(std::locale::classic());
@@ -191,7 +193,7 @@ const ResultRow& QueryResult::getRow(std::size_t index) const {
 }
 
 std::string QueryResult::toJson() const {
-    //1.确认每个列名都有对应类型，再组织执行状态和列信息，避免输出不一致的结果结构
+    //1.列名和类型按下标配对。先检查数量是否相同，避免给某一列配错类型或缺少类型
     if (_columnNames.size() != _columnTypes.size()) {
         throw chat2Data::Chat2DataException(chat2Data::ErrorCode::DB_JSON_ERROR);
     }
@@ -207,7 +209,7 @@ std::string QueryResult::toJson() const {
         column["type"] = _columnTypes[index];
         result["columns"].append(column);
     }
-    //2.每行必须与列数量一致；逐个按 ParamType 写入 JSON，NULL、数字、字符串和布尔值分别保存。
+    //2.每行按表头顺序写入 JSON。按单元格原始类型分别处理，让数字 0、字符串 "0" 和 null 保持区别
     for (const auto& row : _rows) {
         if (row.size() != _columnNames.size()) {
             throw chat2Data::Chat2DataException(chat2Data::ErrorCode::DB_JSON_ERROR);
@@ -225,7 +227,7 @@ std::string QueryResult::toJson() const {
         result["rows"].append(cells);
     }
 
-    //3.复用脚手架 serialize 接口写入输出字符串，返回 false 时统一抛 DB_JSON_ERROR
+    //3.把完整结果交给脚手架序列化。返回 false 时抛出 DB_JSON_ERROR，避免调用方误把失败当成空表
     std::string output;
     if (!bitejson::serialize(result, &output)) {
         throw chat2Data::Chat2DataException(chat2Data::ErrorCode::DB_JSON_ERROR);

@@ -12,7 +12,7 @@ namespace chat2Data { enum class ErrorCode : int; }
 namespace databaseService {
 
 /**
- * @brief 使用 MySQL 客户端库实现同步查询、修改和事务，每个对象独占一个物理连接。
+ * @brief 每个对象管理一条 MySQL 连接。普通 SQL 和预编译 SQL 共用校验逻辑，执行和取行方式各自独立。
  * @note 通用调用约定见 IDatabase；SQL 结果完整读入 QueryResult 后返回，原生结果和语句资源在内部释放。
  */
 class MySQLDatabase : public IDatabase {
@@ -28,12 +28,14 @@ public:
     MySQLDatabase(const MySQLDatabase&) = delete;
     MySQLDatabase& operator=(const MySQLDatabase&) = delete;
 
-    /** @brief 设置超时等基础选项，连接后读取 sql_mode 统一 SQL 读取规则；失败抛 DB_CONNECTION_ERROR。 */
+    /** @brief 按配置连接并读取 sql_mode，让校验器与服务器按相同规则处理引号。初始化失败抛 DB_CONNECTION_ERROR。 */
     void connect() override;
     /** @brief 关闭已有连接并清空连接、事务标记，可重复调用且不抛异常。 */
     void disconnect() noexcept override;
-    /** @brief 读取本地连接标记。 @return true 为可继续尝试使用，false 为未连接或已标记失效。 */
+    /** @brief 查看本地标记。true 表示尚未发现断连，false 表示未连接或已失效。实际探测请用 testConnection()。 */
     bool isConnected() const noexcept override;
+    /** @brief MySQL 驱动未配置只读模式，返回 false，写入权限由服务端检查。 */
+    bool isReadOnly() const noexcept override;
     /** @brief 通过 mysql_ping 探测连接。 @return 成功为 true，未连接或探测失败为 false，不自动重连。 */
     bool testConnection() override;
     /** @brief 执行单条查询并按值返回全部数据，SQL、结果和异常约定见 IDatabase::executeQuery。 */
@@ -52,12 +54,14 @@ public:
     void rollback() override;
     /** @brief 将合法的单个 name 用反引号包住并返回，非法名称抛 DB_INVALID_ARGUMENT，不要求已连接。 */
     std::string quoteIdentifier(const std::string& name) const override;
+    /** @brief 返回连接时读取的 sql_mode 规则，不执行额外查询。 */
+    SQLDialect getSQLDialect() const override;
 
 private:
-    class ParamBinder;  // 保存预编译绑定数据，覆盖绑定及执行全过程。
-    class ResultBinder;  // 绑定字符串结果缓冲区，并对截断字段扩容补读。
+    class ParamBinder;  // 保存参数及其地址，保证从登记绑定到执行结束都能访问这些值。
+    class ResultBinder;  // 为每列提供接收空间，长字段被截断时扩容并重新读取。
     /**
-     * @brief 统一执行四个 SQL 入口的校验、发送、结果读取和成功标记流程。
+     * @brief 四个执行入口在此共用校验逻辑，再根据是否传入参数列表选择普通执行或预编译执行。
      * @param sql 待执行的单条 SQL，校验后使用同一份去注释文本执行。
      * @param params nullptr 使用普通执行接口，非空指针使用预编译接口，参数只在本次调用期间借用。
      * @param query true 要求查询类型，false 要求修改类型。

@@ -14,6 +14,8 @@
 #include "fileData.h"
 #include "worksheetData.h"
 
+namespace databaseService { class DBBusiness; }
+
 namespace brpc { class Server; }
 namespace biterpc { class SvcChannels; }
 
@@ -66,6 +68,8 @@ private:
     static std::shared_ptr<odb::database> _admin;  // 仅创建、删除自建测试 schema。
     std::shared_ptr<brpc::Server> _excelServer;  // 当前进程中的真实 Excel 解析 RPC。
     std::shared_ptr<brpc::Server> _userServer;  // 当前进程中的会话测试 RPC。
+    std::shared_ptr<brpc::Server> _dbServer;  // 使用真实 SQLite 内存驱动的数据库 RPC。
+    std::shared_ptr<databaseService::DBBusiness> _dbBusiness;  // 在 RPC 停止后回收动态表。
     bool _ownsFastDfs = false;  // 本用例是否负责释放 SDK 全局资源。
 };
 

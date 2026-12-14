@@ -13,7 +13,7 @@ namespace {
 
 constexpr int BUSY_TIMEOUT_MILLISECONDS = 5000;  // 等待其他连接释放数据库锁的最长时间，单位毫秒。
 
-// 独占一次预编译操作的语句句柄，正常返回或抛异常时自动释放，禁止复制以免重复清理。
+// 每次执行都用独立的语句句柄。局部对象离开作用域时自动释放，避免中途抛异常后语句仍占用数据库资源。
 class SQLiteStatement {
 public:
     /** @brief 创建空的语句管理对象，随后由 sqlite3_prepare_v2 写入句柄。 */
@@ -31,7 +31,7 @@ public:
 
 }  // namespace
 
-// 将项目保存的参数类型转换为 SQLite 参数绑定调用，只负责绑定，不执行 SQL。
+// 先把参数交给已编译的 SQLite 语句，等 ResultReader 调用 sqlite3_step() 时才真正执行。
 class SQLiteDatabase::ParamBinder {
 public:
     /**
@@ -41,11 +41,11 @@ public:
      * @throws chat2Data::Chat2DataException 参数数量不符、字符串过长或任一绑定失败时抛 DB_BIND_ERROR。
      */
     static void bind(sqlite3_stmt* statement, const PreparedParams& params) {
-        //1.编译后的参数位置数必须与值列表一致，避免漏绑定或把值绑定到错误的位置
+        //1.先核对编译后的参数位置数。缺少绑定值时 SQLite 可能按 NULL 处理，因此不能直接跳过缺少的参数
         if (static_cast<std::size_t>(sqlite3_bind_parameter_count(statement)) != params.size()) {
             throw chat2Data::Chat2DataException(chat2Data::ErrorCode::DB_BIND_ERROR);
         }
-        //2.项目列表下标从 0 开始，SQLite 参数位置从 1 开始；按原始类型选择绑定接口。
+        //2.项目数组从 0 开始，SQLite 从 1 开始。例如 params 中的第一个值应绑定到位置 1
         for (std::size_t index = 0; index < params.size(); ++index) {
             const auto& param = params[index];
             const int position = static_cast<int>(index + 1);
@@ -60,7 +60,7 @@ public:
                     if (value.size() > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
                         throw chat2Data::Chat2DataException(chat2Data::ErrorCode::DB_BIND_ERROR);
                     }
-                    // SQLITE_TRANSIENT 要求 SQLite 复制指定字节数，局部字符串销毁后仍可执行，内部空字符被保留。
+                    // SQLITE_TRANSIENT 让 SQLite 立即复制指定字节数。这样即使局部字符串已经销毁，执行时仍能读到完整内容。
                     status = sqlite3_bind_text(statement, position, value.data(), static_cast<int>(value.size()),
                                                SQLITE_TRANSIENT);
                     break;
@@ -85,7 +85,7 @@ public:
      * @throws chat2Data::Chat2DataException 列信息或执行读取失败抛 DB_QUERY_ERROR，二进制值抛 DB_UNSUPPORTED_VALUE。
      */
     static QueryResult read(sqlite3_stmt* statement) {
-        //1.先读取列，零行查询也能够返回完整表头
+        //1.先取列名和声明类型，再开始读行。这样 WHERE 条件没有匹配任何行时，页面仍然可以显示表头
         QueryResult result;
         const int count = sqlite3_column_count(statement);
         for (int index = 0; index < count; ++index) {
@@ -95,10 +95,11 @@ public:
                 throw chat2Data::Chat2DataException(chat2Data::ErrorCode::DB_QUERY_ERROR);
             }
             result._columnNames.emplace_back(name);
+            // 表达式计算出来的列可能没有声明类型。先标记 UNKNOWN，稍后按每个单元格的实际类型读取值。
             result._columnTypes.emplace_back(type && *type ? type : "UNKNOWN");
         }
 
-        //2.step 返回 SQLITE_ROW 就读取一行，按各单元格实际类型保存，SQL NULL 与空串分别处理
+        //2.每次 step 返回 SQLITE_ROW 就取一行。SQLite 允许同一列的不同行存放不同类型，不能只看声明类型
         int status = SQLITE_OK;
         while ((status = sqlite3_step(statement)) == SQLITE_ROW) {
             ResultRow row;
@@ -109,7 +110,7 @@ public:
                     case SQLITE_FLOAT: row.emplace_back(sqlite3_column_double(statement, index)); break;
                     case SQLITE_TEXT: {
                         const auto* value = sqlite3_column_text(statement, index);
-                        // 文本地址由语句管理，下一次 step 可能改变内容，因此立即按 column_bytes 的字节数复制。
+                        // 下一次 step 可能让当前文本地址失效。趁这行仍有效，按 column_bytes 给出的字节数复制到结果中。
                         const int length = sqlite3_column_bytes(statement, index);
                         if (!value) {
                             throw chat2Data::Chat2DataException(chat2Data::ErrorCode::DB_QUERY_ERROR);
@@ -124,7 +125,7 @@ public:
             }
             result._rows.push_back(std::move(row));
         }
-        //3.只有 SQLITE_DONE 表示完整结束，其他状态统一上报，不返回已经读到的部分行。
+        //3.只有 SQLITE_DONE 表示执行完成。如果中途遇到锁冲突等错误，不能把已经读到的几行当成完整结果
         if (status != SQLITE_DONE) {
             ERR("SQLite执行或读取失败: code={}", status);
             throw chat2Data::Chat2DataException(chat2Data::ErrorCode::DB_QUERY_ERROR);
@@ -145,15 +146,16 @@ void SQLiteDatabase::connect() {
     if (_connected) {
         return;
     }
-    //1.读写打开文件或内存数据库，允许新建文件并启用 SQLite 连接互斥；实例仍由单个调用方使用
+    //1.只读连接要求文件已存在。读写连接允许创建文件，但父目录要由业务层提前准备好
+    const int openFlags = _config._readonly ? SQLITE_OPEN_READONLY : SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE;
     const int status = sqlite3_open_v2(_config._filePath.c_str(), &_connection,
-                                     SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX, nullptr);
+                                     openFlags | SQLITE_OPEN_FULLMUTEX, nullptr);
     if (status != SQLITE_OK) {
         disconnect();
         ERR("SQLite连接失败: code={}", status);
         throw chat2Data::Chat2DataException(chat2Data::ErrorCode::DB_CONNECTION_ERROR);
     }
-    //2.启用详细错误码、锁等待和外键约束，关闭把双引号内容兼作字符串的兼容规则，与校验器保持一致。
+    //2.打开外键检查和详细错误码，设置锁等待时间。关闭双引号表示字符串的兼容行为，让它只用于名称
     if (sqlite3_extended_result_codes(_connection, 1) != SQLITE_OK
         || sqlite3_busy_timeout(_connection, BUSY_TIMEOUT_MILLISECONDS) != SQLITE_OK
         || sqlite3_db_config(_connection, SQLITE_DBCONFIG_ENABLE_FKEY, 1, nullptr) != SQLITE_OK
@@ -162,7 +164,7 @@ void SQLiteDatabase::connect() {
         disconnect();
         throw chat2Data::Chat2DataException(chat2Data::ErrorCode::DB_CONNECTION_ERROR);
     }
-    //3.先设置已打开标记供探测方法使用，再实际读取数据库结构；探测失败同样关闭句柄。
+    //3.拿到文件句柄还不能证明内容是 SQLite 数据库。先设置探测需要的连接标记，再读库结构，失败就关闭
     _connected = true;
     if (!testConnection()) {
         ERR("SQLite数据库文件不可用: code={}", sqlite3_extended_errcode(_connection));
@@ -173,9 +175,9 @@ void SQLiteDatabase::connect() {
 }
 
 void SQLiteDatabase::disconnect() noexcept {
-    //1.只关闭已有句柄，close_v2 释放连接并放弃未提交事务，失败只记录日志
+    //1.只关闭仍有效的句柄。清理期间只记录错误，避免在析构时再抛出异常
     if (_connection) {
-        // close_v2 会回滚未提交事务；语句均为局部资源，不向调用者泄露句柄。
+        // 未提交的修改由 SQLite 在连接关闭时回滚，已经提交的数据不会被撤销。
         const int status = sqlite3_close_v2(_connection);
         if (status != SQLITE_OK) {
             ERR("SQLite关闭连接失败: code={}", status);
@@ -188,14 +190,16 @@ void SQLiteDatabase::disconnect() noexcept {
 
 bool SQLiteDatabase::isConnected() const noexcept { return _connected; }
 
+bool SQLiteDatabase::isReadOnly() const noexcept { return _config._readonly; }
+
 bool SQLiteDatabase::testConnection() {
     //1.没有成功打开连接时不调用数据库接口，直接报告不可用
     if (!_connected) {
         return false;
     }
     SQLiteStatement statement;
-    //2.实际读取保存表结构的 sqlite_schema；prepare 返回 SQLITE_OK 且 step 返回一行才表示探测成功。
-    // 长度 -1 表示读取到结尾空字符；使用局部语句确保失败时也释放资源，单独 SELECT 1 无法检查文件头。
+    //2.读取 sqlite_schema 中的表结构记录数，迫使 SQLite 读取数据库文件。单独执行 SELECT 1 无法发现文件头损坏
+    // 长度传 -1 表示读到字符串末尾。编译成功且 step 返回一行，才说明这次探测成功。
     return sqlite3_prepare_v2(_connection, "SELECT count(*) FROM sqlite_schema;", -1,
                              &statement._handle, nullptr) == SQLITE_OK
         && sqlite3_step(statement._handle) == SQLITE_ROW;
@@ -226,7 +230,7 @@ QueryResult SQLiteDatabase::execute(const std::string& sql, const PreparedParams
         throw chat2Data::Chat2DataException(chat2Data::ErrorCode::DB_INVALID_SQL);
     }
 
-    //2.prepare 只编译第一条 SQL，tail 指向未消费的文本，继续检查尾部为空且查询语句不会修改数据库
+    //2.SQLite 每次只编译第一条语句。tail 指向剩余文本，后面还要确认没有第二条语句
     SQLiteStatement statement;
     const char* tail = nullptr;
     const int status = sqlite3_prepare_v2(_connection, operation._sql.c_str(),
@@ -235,25 +239,27 @@ QueryResult SQLiteDatabase::execute(const std::string& sql, const PreparedParams
         ERR("SQLite预编译失败: code={}", status);
         throw chat2Data::Chat2DataException(chat2Data::ErrorCode::DB_PREPARE_ERROR);
     }
+    // 除了查看 SQL 开头的操作类型，查询入口还要让 SQLite 确认编译后的语句不会直接写入数据库。
     if (!tail || !SQLValidator::trim(tail).empty() || (query && !sqlite3_stmt_readonly(statement._handle))) {
         throw chat2Data::Chat2DataException(chat2Data::ErrorCode::DB_INVALID_SQL);
     }
 
-    //3.绑定数据并执行到结束，RETURNING 返回的修改结果也完整读取；失败时局部语句自动释放
+    //3.绑定参数后逐步执行。即使调用的是修改接口，带 RETURNING 的语句也可能返回需要读取的数据行
     ParamBinder::bind(statement._handle, params);
     QueryResult result = ResultReader::read(statement._handle);
+    // changes64 保存最近一次数据修改影响的行数。查询或建表后读取它，可能误用上次写入的统计值。
     if (!query && (operation._type == SQLType::INSERT || operation._type == SQLType::UPDATE
         || operation._type == SQLType::DELETE || operation._type == SQLType::REPLACE)) {
         result._affectedRows = static_cast<std::uint64_t>(sqlite3_changes64(_connection));
     }
-    //4.影响行数只用于数据修改，全部处理成功后才标记成功，按值交付独立的结果对象。
+    //4.全部行和影响行数都已读完。返回值拥有独立数据，离开函数时可以安全释放预编译语句
     result._success = true;
     DBG("SQLite语句执行完成: query={}, rows={}, affectedRows={}", query, result.getRowCount(), result._affectedRows);
     return result;
 }
 
 void SQLiteDatabase::beginTransaction() {
-    //1.确认连接可用；get_autocommit 为 0 表示已有事务，当前不允许嵌套开启
+    //1.直接检查 SQLite 的自动提交状态。返回 0 表示已有事务，再次执行 BEGIN 会造成嵌套开启
     if (!_connected) {
         throw chat2Data::Chat2DataException(chat2Data::ErrorCode::DB_NOT_CONNECTED);
     }
@@ -277,7 +283,7 @@ void SQLiteDatabase::commit() {
     if (sqlite3_get_autocommit(_connection)) {
         throw chat2Data::Chat2DataException(chat2Data::ErrorCode::DB_TRANSACTION_ERROR);
     }
-    //2.执行固定的 COMMIT，失败时保留 SQLite 的实际状态，由调用方决定重试提交或回滚。
+    //2.COMMIT 返回失败时事务可能仍然存在。后续按 SQLite 的实际状态判断能否重试提交或回滚
     const int status = sqlite3_exec(_connection, "COMMIT;", nullptr, nullptr, nullptr);
     if (status != SQLITE_OK) {
         ERR("SQLite提交事务失败: code={}", status);
@@ -308,6 +314,12 @@ std::string SQLiteDatabase::quoteIdentifier(const std::string& name) const {
         throw chat2Data::Chat2DataException(chat2Data::ErrorCode::DB_INVALID_ARGUMENT);
     }
     return '"' + name + '"';
+}
+
+SQLDialect SQLiteDatabase::getSQLDialect() const {
+    SQLDialect dialect;
+    dialect._type = DBType::SQLITE;
+    return dialect;
 }
 
 }  // namespace databaseService

@@ -8,6 +8,7 @@
 #include <stdexcept>
 
 #include <OpenXLSX/OpenXLSX.hpp>
+#include <gflags/gflags.h>
 #include <bite_scaffold/fdfs.h>
 #include <bite_scaffold/log.h>
 #include <bite_scaffold/rpc.h>
@@ -15,6 +16,9 @@
 #include <brpc/server.h>
 #include <odb/connection.hxx>
 
+#include "dbBusiness.h"
+#include "dbServiceImpl.h"
+#include "databaseFactory.h"
 #include "excelParserBusiness.h"
 #include "excelParserServiceImpl.h"
 #include "testSupport.h"
@@ -132,6 +136,10 @@ void DataTest::TearDownTestSuite() {
 }
 
 void DataTest::SetUp() {
+#if defined(__SANITIZE_ADDRESS__)
+    // 与正式 main 一致，使用 pthread 执行用户回调，避免 ASan 与 brpc 用户协程栈混用。
+    gflags::SetCommandLineOptionWithMode("usercode_in_pthread", "true", gflags::SET_FLAGS_DEFAULT);
+#endif
     if (!_ready) {
         GTEST_SKIP() << "没有可用的独立后端测试 schema";
     }
@@ -144,10 +152,25 @@ void DataTest::SetUp() {
     _userId = chat2Data::Utils::uuid();
     _directory = (std::filesystem::temp_directory_path() / ("fileServiceTest_" + _userId)).string();
     std::filesystem::create_directories(_directory);
+    // 文件业务集成使用真实内存数据库 RPC，避免把表映射保存等同于物理表已导入。
+    _channels->setWatch("DataBaseService");
+    const std::shared_ptr<databaseService::DBConnMgr> connections = std::make_shared<databaseService::DBConnMgr>();
+    databaseService::SQLiteConfig config;
+    config._filePath = ":memory:";
+    std::unique_ptr<databaseService::IDatabase> database =
+        databaseService::DatabaseFactory::getInstance().createDatabase(databaseService::DBType::SQLITE, config);
+    database->connect();
+    connections->createConnection("", databaseService::DBType::SQLITE, std::move(database), true);
+    _dbBusiness = std::make_shared<databaseService::DBBusiness>(connections, _channels, databaseService::MySQLConfig());
+    std::unique_ptr<databaseService::DBServiceImpl> service =
+        std::make_unique<databaseService::DBServiceImpl>(_dbBusiness);
+    _dbServer = biterpc::RpcServerFactory::create(0, service.release());
+    ASSERT_TRUE(_dbServer);
+    _channels->addNode("DataBaseService", "127.0.0.1:" + std::to_string(_dbServer->listen_address().port));
 }
 
 void DataTest::TearDown() {
-    for (const auto& server : {_excelServer, _userServer}) {
+    for (const std::shared_ptr<brpc::Server>& server : {_excelServer, _userServer, _dbServer}) {
         if (server) {
             server->Stop(0);
             server->Join();
@@ -155,6 +178,8 @@ void DataTest::TearDown() {
     }
     _excelServer.reset();
     _userServer.reset();
+    _dbServer.reset();
+    _dbBusiness.reset();
     std::set<std::string> remoteIds(_remoteIds.begin(), _remoteIds.end());
     for (const auto& fileId : _fileIds) {
         try {

@@ -112,7 +112,7 @@ void FileServiceImpl::UploadFile(google::protobuf::RpcController* controller,
         }
         //获取文件数据
         const std::string content = brpcController->request_attachment().to_string();
-        _fileBusiness->uploadFile(request->user_id(), request->file_id(), content, request->request_id());
+        _fileBusiness->uploadFile(request->user_id(), request->file_id(), content, request->request_id(), request->session_id());
 
         //3.只有业务正常结束才返回成功
         response->set_error_code(static_cast<int>(chat2Data::ErrorCode::SUCCESS));
@@ -168,7 +168,7 @@ void FileServiceImpl::DeleteFile(google::protobuf::RpcController* controller,
     response->set_request_id(request->request_id());
     try {
         //2.协议转换与业务调用，参数规则只由业务入口负责
-        _fileBusiness->deleteFile(request->user_id(), request->file_id());
+        _fileBusiness->deleteFile(request->user_id(), request->file_id(), request->request_id(), request->session_id());
 
         //3.只有业务正常结束才返回成功
         response->set_error_code(static_cast<int>(chat2Data::ErrorCode::SUCCESS));
@@ -193,9 +193,8 @@ void FileServiceImpl::PreviewExcel(google::protobuf::RpcController* controller,
     response->set_request_id(request->request_id());
     try {
         //2.协议转换与业务调用，参数规则只由业务入口负责
-        // TODO：数据库子服务接入后，由业务层返回分页 Sheet 数据并逐字段填写 result。
-        _fileBusiness->previewExcel(request->user_id(), request->file_id(),
-                                    request->page_number(), request->page_size());
+        *response->mutable_result() = _fileBusiness->previewExcel(request->user_id(), request->file_id(),
+            request->page_number(), request->page_size(), request->request_id(), request->session_id());
 
         //3.只有业务正常结束才返回成功
         response->set_error_code(static_cast<int>(chat2Data::ErrorCode::SUCCESS));
@@ -311,10 +310,11 @@ void FileServiceImpl::GetSQLiteFile(google::protobuf::RpcController* controller,
     response->Clear();
     response->set_request_id(request->request_id());
     try {
-        //2.协议转换与业务调用，参数规则只由业务入口负责
-        const auto fdfsFileId = _fileBusiness->getSQLiteFile(
-            request->session_id(), request->file_id(), request->request_id());
-        response->mutable_result()->set_fdfsfileid(fdfsFileId);
+        //2.只返回数据库服务下载和命名所需的两个字段
+        const FileInfo fileInfo = _fileBusiness->getSQLiteFile(request->session_id(), request->file_id(),
+            request->request_id());
+        response->mutable_result()->set_fdfsfileid(fileInfo._fdfsFileId);
+        response->mutable_result()->set_file_name(fileInfo._fileName);
 
         //3.只有业务正常结束才返回成功
         response->set_error_code(static_cast<int>(chat2Data::ErrorCode::SUCCESS));

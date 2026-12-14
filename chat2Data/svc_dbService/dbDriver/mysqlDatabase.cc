@@ -19,7 +19,7 @@ namespace {
 constexpr std::size_t INITIAL_RESULT_BUFFER_BYTES = 256;  // 预编译查询每列的初始缓冲区字节数，较长字段按实际长度扩容。
 constexpr unsigned int MYSQL_BINARY_CHARSET_NUMBER = 63;  // MySQL 协议中的 binary 字符集编号。
 
-// 管理本驱动层共用的 MySQL 客户端库环境，多个连接共用一次初始化，静态对象销毁时统一结束。
+// 进程中的 MySQL 连接共用客户端库。等全局对象销毁时再结束库环境，避免关闭一条连接影响其他连接。
 class MySQLRuntime {
 public:
     /** @brief 初始化全局客户端环境，mysql_library_init 返回非零时抛 DB_CONNECTION_ERROR。 */
@@ -34,7 +34,7 @@ public:
     MySQLRuntime& operator=(const MySQLRuntime&) = delete;
 };
 
-// 管理当前线程的 MySQL 客户端环境，线程退出时清理，避免每次连接都重复初始化同一线程。
+// 同一条连接的请求可能由不同的工作线程处理。每个线程首次使用 MySQL 时都要准备自己的客户端环境。
 class MySQLThread {
 public:
     /** @brief 先确保全局环境可用，再初始化当前线程；失败时抛 DB_CONNECTION_ERROR。 */
@@ -57,7 +57,7 @@ void prepareThread() {
     static thread_local MySQLThread thread;
 }
 
-// 独占一次预编译操作的原生语句句柄，正常返回或抛异常时都自动关闭，禁止复制避免重复释放。
+// 一次预编译操作独占一个语句句柄。把关闭动作放进析构函数，绑定或读取失败时也能释放句柄。
 class MySQLStatement {
 public:
     /** @brief 为已连接的 connection 创建预编译语句，创建失败抛 DB_PREPARE_ERROR。 */
@@ -73,7 +73,7 @@ public:
     MYSQL_STMT* _handle;  // 当前语句独占句柄，先于连接释放。
 };
 
-// 独占普通查询结果或预编译列信息，离开当前作用域时自动释放，返回给业务层的数据另行复制保存。
+// 普通查询结果和预编译返回的列信息都由 mysql_free_result 释放。先复制需要的数据，离开作用域再释放原件。
 class MySQLResult {
 public:
     /** @brief 接管 handle 的释放责任，允许 nullptr，由调用位置区分无结果与读取失败。 */
@@ -129,10 +129,10 @@ std::string fieldType(enum_field_types type) {
  * @param result 输出对象，按列顺序向列名和类型列表追加数据。
  */
 void fillColumns(MYSQL_RES* metadata, QueryResult& result) {
-    //1.取得列数量和借用的列信息数组，指针由 metadata 管理，此处不释放。
+    //1.从 metadata 借用列信息数组。它随查询结果一起释放，不能把数组地址直接交给业务层
     const unsigned int count = mysql_num_fields(metadata);
     const MYSQL_FIELD* fields = mysql_fetch_fields(metadata);
-    //2.按显式名称长度复制，结果在 metadata 释放后仍可独立使用。
+    //2.按列名的实际字节数复制名称，同时保存对应类型。即使查询没有返回数据行，调用方也能得到表头
     for (unsigned int index = 0; index < count; ++index) {
         result._columnNames.emplace_back(fields[index].name, fields[index].name_length);//给出名称的起始地址以及名称的字节长度
         result._columnTypes.push_back(fieldType(fields[index].type));//直接给出查询的结果当前列的类型名称
@@ -148,12 +148,12 @@ void fillColumns(MYSQL_RES* metadata, QueryResult& result) {
  * @throws chat2Data::Chat2DataException 不支持的二进制类型、数值内容无效或转换越界时抛 DB_UNSUPPORTED_VALUE。
  */
 PreparedParam readCell(const MYSQL_FIELD& field, const char* data, unsigned long length) {
-    //1.先区分 SQL NULL 和有效数据，再按字节长度复制，保留字符串中的空字符。
+    //1.空指针表示 SQL NULL，有地址但长度为 0 表示空串。先区分两者，再按字节数复制内容
     if (!data) {
         return PreparedParam(nullptr);
     }
     const std::string value(data, length);
-    //2.按列类型转换整数或浮点数，要求全部字节均已解析；DECIMAL 保留文本以避免精度损失。
+    //2.按列类型转换数值，要求整段内容都能解析。DECIMAL 保留原文，避免金额转换为浮点数时丢失精度
     try {
         std::size_t consumed = 0;
         switch (field.type) {
@@ -166,6 +166,7 @@ PreparedParam readCell(const MYSQL_FIELD& field, const char* data, unsigned long
                 if ((field.flags & UNSIGNED_FLAG) != 0) {
                     const auto number = std::stoull(value, &consumed);
                     if (consumed == value.size()) {
+                        // 查询结果可能来自无符号大整数列。超出项目整数范围时保留原始数字文本，避免转换后变成负数。
                         if (number > static_cast<unsigned long long>(std::numeric_limits<std::int64_t>::max())) {
                             return PreparedParam(value);
                         }
@@ -210,7 +211,7 @@ PreparedParam readCell(const MYSQL_FIELD& field, const char* data, unsigned long
 
 }  // namespace
 
-// 同时保存参数数据和 MYSQL_BIND 指向这些数据的地址，确保绑定与执行期间地址一直有效。
+// MySQL 绑定参数时会记住值所在的地址。让 ParamBinder 同时保存参数值和绑定信息，直到语句执行结束。
 class MySQLDatabase::ParamBinder {
 public:
     /**
@@ -223,13 +224,13 @@ public:
         : _bindings(params.size()), _integers(params.size()), _doubles(params.size()),
           _strings(params.size()), _lengths(params.size()), _flags(new bool[params.size() * 2]()) {
         try {
-            //1.构造时已一次分配全部存储，先为每个参数设置长度地址和独立的 NULL 标记地址
+            //1.先一次分配所有参数的空间，再登记长度和 NULL 标记的地址。中途扩容可能让先前保存的指针失效
             for (std::size_t index = 0; index < params.size(); ++index) {
                 MYSQL_BIND& binding = _bindings[index];
                 const PreparedParam& param = params[index];
                 binding.is_null = &_flags[params.size() + index];
                 binding.length = &_lengths[index];
-                //2.按参数类型复制数据并绑定其地址，字符串使用字节长度，布尔值与 NULL 标记分别存储。
+                //2.按参数类型填写绑定信息。布尔值 false 也是有效数据，需要单独的标记表示该位置是否为 NULL
                 switch (param.getType()) {
                     case ParamType::NULL_VALUE:
                         binding.buffer_type = MYSQL_TYPE_NULL;
@@ -263,7 +264,7 @@ public:
                 }
             }
         } catch (...) {
-            //3.构造失败不会调用本类析构函数，必须在这里释放原始数组，再原样抛出异常。
+            //3.构造过程中抛异常时，本类的析构函数不会执行。这里先释放手动分配的数组，再把原错误传给调用方
             delete[] _flags;
             throw;
         }
@@ -286,7 +287,7 @@ private:
     bool* _flags = nullptr;  // 独占数组，前半区存 BOOL 值，后半区 true 表示 NULL；构造失败或析构时 delete[]。
 };
 
-// 管理预编译查询的逐列接收缓冲区，遇到较长字段扩容补读，最终结果复制到独立的 QueryResult。
+// 每列先准备一块较小的接收空间。只有遇到长字段才按实际长度扩容，避免为每列都预留最大空间。
 class MySQLDatabase::ResultBinder {
 public:
     /**
@@ -296,7 +297,7 @@ public:
     explicit ResultBinder(MYSQL_RES* metadata)
         : _metadata(metadata), _bindings(mysql_num_fields(metadata)), _buffers(_bindings.size()),
           _lengths(_bindings.size()), _flags(new bool[_bindings.size() * 2]()) {
-        //1.每列先准备固定大小的文本缓冲区，再把绑定指针指向各自稳定的长度和状态存储。
+        //1.让每列的绑定信息指向自己的缓冲区。MySQL 取行时会同时写入该列的实际长度、空值和截断标记
         for (std::size_t index = 0; index < _bindings.size(); ++index) {
             _buffers[index].resize(INITIAL_RESULT_BUFFER_BYTES);
             auto& binding = _bindings[index];
@@ -317,7 +318,7 @@ public:
      *         不支持的单元格由 readCell 抛 DB_UNSUPPORTED_VALUE。
      */
     QueryResult read(MYSQL_STMT* statement) {
-        //1.先保存列信息，再统一绑定文本缓冲区，后续由 readCell 根据原生列类型转换数据
+        //1.先保存表头，再登记各列的接收地址。先按文本接收，读完后根据原始列类型转换成项目数据
         QueryResult result;
         fillColumns(_metadata, result);
         if (mysql_stmt_bind_result(statement, _bindings.data()) != 0) {
@@ -325,7 +326,7 @@ public:
         }
         const MYSQL_FIELD* fields = mysql_fetch_fields(_metadata);
         int status = 0;
-        //2.mysql_stmt_fetch 返回 0 表示一行，MYSQL_NO_DATA 表示读完，截断状态交给下面的补读流程处理。
+        //2.每次 fetch 读取一行。0 表示取到完整行，MYSQL_NO_DATA 表示已读完，字段被截断时仍可补读
         while ((status = mysql_stmt_fetch(statement)) != MYSQL_NO_DATA) {
             if (status != 0 && status != MYSQL_DATA_TRUNCATED) {
                 ERR("MySQL预编译结果读取失败: code={}", mysql_stmt_errno(statement));
@@ -338,7 +339,7 @@ public:
                     row.emplace_back(nullptr);
                     continue;
                 }
-                //3.字段超过缓冲区时按真实字节数扩容，fetch_column 从当前行该列的偏移 0 重新读取完整内容
+                //3.例如一列有 400 字节而缓冲区只有 256 字节，先扩到 400，再从偏移 0 重新读取当前列的完整内容
                 if (_lengths[index] > _buffers[index].size()) {
                     _buffers[index].resize(_lengths[index]);
                     _bindings[index].buffer = _buffers[index].data();
@@ -352,7 +353,7 @@ public:
                 }
                 row.push_back(readCell(fields[index], _buffers[index].data(), _lengths[index]));
             }
-            //4.整行转换完成后保存；扩容改变过地址时重新绑定，确保下一行写入新的缓冲区。
+            //4.保存当前行。扩容可能改变缓冲区地址，下一次取行前必须重新登记，否则 MySQL 可能写入旧地址
             result._rows.push_back(std::move(row));
             if (rebound && mysql_stmt_bind_result(statement, _bindings.data()) != 0) {
                 throw chat2Data::Chat2DataException(chat2Data::ErrorCode::DB_BIND_ERROR);
@@ -378,7 +379,7 @@ MySQLDatabase::MySQLDatabase(const MySQLConfig& config) : _config(config) {
 MySQLDatabase::~MySQLDatabase() { disconnect(); }
 
 void MySQLDatabase::connect() {
-    //1.已连接则复用当前连接，否则准备线程环境并关闭此前失效但尚未释放的句柄
+    //1.已连接时直接复用。心跳失败后驱动可能仍保留旧句柄，先准备当前线程的环境再关闭旧句柄
     if (_connected) {
         return;
     }
@@ -416,7 +417,7 @@ void MySQLDatabase::connect() {
             || mysql_autocommit(_connection, true)) {
             fail(chat2Data::ErrorCode::DB_CONNECTION_ERROR, "connect");
         }
-        //4.读取本连接的 sql_mode，按 NO_BACKSLASH_ESCAPES 和 ANSI_QUOTES 设置转义及双引号解释规则。
+        //4.读取当前会话的 sql_mode，让校验器和 MySQL 对同一段带引号的 SQL 作出相同解释
         const std::string modeQuery = "SELECT @@SESSION.sql_mode;";
         if (mysql_real_query(_connection, modeQuery.data(), static_cast<unsigned long>(modeQuery.size()))) {
             fail(chat2Data::ErrorCode::DB_CONNECTION_ERROR, "sql-mode");
@@ -430,6 +431,7 @@ void MySQLDatabase::connect() {
             fail(chat2Data::ErrorCode::DB_CONNECTION_ERROR, "sql-mode-value");
         }
         const std::string mode(row[0]);
+        // NO_BACKSLASH_ESCAPES 让反斜杠失去转义作用，ANSI_QUOTES 让双引号包住的内容表示名称。
         _dialect._backslashEscapes = mode.find("NO_BACKSLASH_ESCAPES") == std::string::npos;
         _dialect._ansiQuotes = mode.find("ANSI_QUOTES") != std::string::npos;
         //5.连接及读取规则全部准备成功后才标记可用，避免调用方使用初始化不完整的连接。
@@ -461,13 +463,15 @@ void MySQLDatabase::disconnect() noexcept {
 
 bool MySQLDatabase::isConnected() const noexcept { return _connected; }
 
+bool MySQLDatabase::isReadOnly() const noexcept { return false; }
+
 bool MySQLDatabase::testConnection() {
     //1.未连接直接返回 false；已连接时确保当前线程具备客户端环境
     if (!_connected) {
         return false;
     }
     prepareThread();
-    //2.实际发送心跳，失败时标记连接和事务不可继续使用，交给调用方显式重新连接。
+    //2.mysql_ping 失败说明连接已不能继续使用。原事务属于这条连接，即使重连也无法接着提交
     if (mysql_ping(_connection) != 0) {
         _connected = false;
         _inTransaction = false;
@@ -491,7 +495,7 @@ void MySQLDatabase::fail(chat2Data::ErrorCode code, const char* stage, unsigned 
         sqlState = mysql_sqlstate(_connection);
     }
     ERR("MySQL操作失败: stage={}, code={}, state={}", stage, nativeCode, sqlState);
-    //2.连接丢失或事务死锁后停止复用连接，不在语句对象仍存活时直接释放它依赖的连接。
+    //2.连接丢失或事务死锁后，先把连接标为不可用。当前语句仍借用连接句柄，不能在这里直接释放
     if (nativeCode == CR_SERVER_GONE_ERROR || nativeCode == CR_SERVER_LOST || nativeCode == ER_LOCK_DEADLOCK) {
         // 在途语句先完成异常清理，再由 disconnect/connect 关闭失效连接，避免语句句柄重复释放。
         _connected = false;
@@ -513,12 +517,14 @@ QueryResult MySQLDatabase::executePreparedUpdate(const std::string& sql, const P
 }
 
 QueryResult MySQLDatabase::execute(const std::string& sql, const PreparedParams* params, bool query) {
-    //1.检查连接及查询/修改类别，事务中拒绝建表、删表等可能自动提交事务的结构操作
+    //1.先确认连接可用，再按当前会话的引号和转义规则检查 SQL
     requireConnected();
-    const auto operation = SQLValidator::validate(sql, _dialect);
+    const SQLStatement operation = SQLValidator::validate(sql, _dialect);
+    // 查询和修改共用这个方法。调用者选的是查询入口时，不能让 UPDATE 等修改语句继续执行。
     if (SQLValidator::isReadOnly(operation._type) != query) {
         throw chat2Data::Chat2DataException(chat2Data::ErrorCode::DB_INVALID_SQL);
     }
+    // MySQL 执行建表等语句时可能顺带提交之前的写入。事务内拒绝这些操作，避免后面回滚时数据已经生效。
     if (_inTransaction && (operation._type == SQLType::CREATE || operation._type == SQLType::ALTER
         || operation._type == SQLType::DROP || operation._type == SQLType::TRUNCATE)) {
         throw chat2Data::Chat2DataException(chat2Data::ErrorCode::DB_TRANSACTION_ERROR);
@@ -527,30 +533,34 @@ QueryResult MySQLDatabase::execute(const std::string& sql, const PreparedParams*
         throw chat2Data::Chat2DataException(chat2Data::ErrorCode::DB_INVALID_SQL);
     }
     QueryResult result;
+    // 只统计插入、更新、删除和替换影响的行数。建表等操作即使执行成功，影响行数也按 0 返回。
     const bool reportsAffectedRows = operation._type == SQLType::INSERT || operation._type == SQLType::UPDATE
         || operation._type == SQLType::DELETE || operation._type == SQLType::REPLACE;
     if (params) {
-        //2.有参数列表则先预编译并核对参数数量，绑定数据保持存活到执行完成，异常时局部对象自动清理
+        //2.调用预编译接口时，先把带占位符的 SQL 交给 MySQL 编译。此时还没有执行查询或写入
         MySQLStatement statement(_connection);
         if (mysql_stmt_prepare(statement._handle, operation._sql.data(),
                                static_cast<unsigned long>(operation._sql.size()))) {
             fail(chat2Data::ErrorCode::DB_PREPARE_ERROR, "prepare", mysql_stmt_errno(statement._handle),
                  mysql_stmt_sqlstate(statement._handle));
         }
-        // param_count 是编译后的占位符数量；bind_param 和 execute 返回 0 才表示对应操作成功。
+        // 以 MySQL 编译后识别的占位符数量为准。例如字符串里的问号只是文本，不需要传入参数。
         if (mysql_stmt_param_count(statement._handle) != params->size()) {
             throw chat2Data::Chat2DataException(chat2Data::ErrorCode::DB_BIND_ERROR);
         }
+        // ParamBinder 保存每个参数的值、类型、长度和地址。SQL 保持原样，参数值单独交给 MySQL。
         ParamBinder binder(*params);
+        // 有参数时才登记绑定信息，返回非零表示登记失败。后面执行语句时仍会用到 binder 中的地址。
         if (!params->empty() && mysql_stmt_bind_param(statement._handle, binder.get())) {
             fail(chat2Data::ErrorCode::DB_BIND_ERROR, "bind-parameters", mysql_stmt_errno(statement._handle),
                  mysql_stmt_sqlstate(statement._handle));
         }
+        // 到这一步 MySQL 才执行语句。执行成功后还要检查是否有结果集需要读取。
         if (mysql_stmt_execute(statement._handle)) {
             fail(chat2Data::ErrorCode::DB_QUERY_ERROR, "prepared-execute", mysql_stmt_errno(statement._handle),
                  mysql_stmt_sqlstate(statement._handle));
         }
-        // 有列信息就完整读取，包括修改语句可能产生的数据；没有列的修改语句只读取影响行数。
+        // 先取列信息，有列时再逐行取值。查询没有匹配行也应有表头，不能把缺失的列信息当成空结果。
         MySQLResult metadata(mysql_stmt_result_metadata(statement._handle));
         if (metadata._handle) {
             ResultBinder reader(metadata._handle);
@@ -571,28 +581,32 @@ QueryResult MySQLDatabase::execute(const std::string& sql, const PreparedParams*
             result._affectedRows = reportsAffectedRows ? affected : 0;
         }
     } else {
-        //3.无参数列表则直接执行，store_result 接管完整原生结果，按实际字节数逐行复制到项目结果
+        //3.普通接口直接发送已校验的 SQL，再把返回的数据逐行复制到 QueryResult
         // real_query 按给定字节长度发送同一份已校验文本，返回 0 表示执行成功。
         if (mysql_real_query(_connection, operation._sql.data(), static_cast<unsigned long>(operation._sql.size()))) {
             fail(chat2Data::ErrorCode::DB_QUERY_ERROR, "execute");
         }
+        // mysql_store_result 把结果集取回客户端。修改语句可能没有结果集，需要结合列数判断是否出错。
         MySQLResult rows(mysql_store_result(_connection));
         if (rows._handle) {
+            // 先保存表头，再借用列定义判断每个单元格该转成整数、浮点数还是文本。
             fillColumns(rows._handle, result);
             const MYSQL_FIELD* fields = mysql_fetch_fields(rows._handle);
             MYSQL_ROW values = nullptr;
             while ((values = mysql_fetch_row(rows._handle))) {
-                // fetch_row 返回的地址仅用于当前原生结果；lengths 区分空串和含空字符的完整数据。
+                // 取当前行各列的实际字节数。直接按字符串结尾读取，会丢掉内容中空字符之后的数据。
                 const unsigned long* lengths = mysql_fetch_lengths(rows._handle);
                 if (!lengths) {
                     fail(chat2Data::ErrorCode::DB_QUERY_ERROR, "row-lengths");
                 }
                 ResultRow row;
+                // 按同一下标取出列定义、值和长度，保证每个单元格使用对应列的类型。
                 for (std::size_t index = 0; index < result.getColumnCount(); ++index) {
                     row.push_back(readCell(fields[index], values[index], lengths[index]));
                 }
                 result._rows.push_back(std::move(row));
             }
+            // mysql_fetch_row 返回空指针既可能表示读完，也可能表示失败。检查错误码后才能交付已读的数据。
             if (mysql_errno(_connection)) {
                 fail(chat2Data::ErrorCode::DB_QUERY_ERROR, "fetch");
             }
@@ -633,14 +647,14 @@ void MySQLDatabase::commit() {
     if (!_inTransaction) {
         throw chat2Data::Chat2DataException(chat2Data::ErrorCode::DB_TRANSACTION_ERROR);
     }
-    //2.提交失败时结果可能不明确，标记连接失效并上报，不能自动重试同一批写入。
+    //2.提交报错时无法仅凭客户端判断写入是否生效，先把连接标为不可用
     if (mysql_commit(_connection)) {
-        // 服务端可能已提交但响应丢失，连接不再复用，也不自动重放写操作。
+        // 例如服务端已提交但响应丢失，再执行一次插入会产生重复数据，因此把错误交给调用方处理。
         _connected = false;
         _inTransaction = false;
         fail(chat2Data::ErrorCode::DB_TRANSACTION_ERROR, "commit");
     }
-    //3.提交成功后结束本地事务状态并恢复自动提交，恢复失败也停止复用连接。
+    //3.提交已经生效。若恢复自动提交失败，停用连接，避免下一次普通写入意外留在未提交的事务里
     _inTransaction = false;
     if (mysql_autocommit(_connection, true)) {
         _connected = false;
@@ -675,6 +689,10 @@ std::string MySQLDatabase::quoteIdentifier(const std::string& name) const {
         throw chat2Data::Chat2DataException(chat2Data::ErrorCode::DB_INVALID_ARGUMENT);
     }
     return '`' + name + '`';
+}
+
+SQLDialect MySQLDatabase::getSQLDialect() const {
+    return _dialect;
 }
 
 }  // namespace databaseService

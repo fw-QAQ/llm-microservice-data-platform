@@ -1,6 +1,8 @@
 #include <algorithm>
+#include <chrono>
 #include <future>
 #include <mutex>
+#include <thread>
 
 #include <bite_scaffold/fdfs.h>
 #include <bite_scaffold/rpc.h>
@@ -110,6 +112,64 @@ TEST_F(FileBusinessTest, CacheInvalidationUsesStoredIdWhenDatabaseLookupIgnoresC
     EXPECT_FALSE(_fileData->getFileInfoFromCache(file._fileId));
 }
 
+TEST_F(FileBusinessTest, DeleteStopsBeforeDatabaseWhenFirstCacheInvalidationFails) {
+    const auto file = makeFile();
+    _fileData->updateFileCache(file);
+
+    //1.文件缓存可正常删除，工作表缓存使用不可用的 Redis，检查首次清理失败时的处理顺序
+    auto redisConfig = _redisConfig;
+    redisConfig.host = "127.0.0.1";
+    redisConfig.port = 1;
+    auto redis = biteredis::RedisFactory::create(redisConfig);
+    auto worksheets = std::make_shared<WorksheetData>(_database, redis);
+    FileBusiness business(_fileData, worksheets, _channels);
+
+    //2.首次清理缓存失败必须保留数据库记录，已经清理的文件缓存保持未命中
+    expectError([&] { business.deleteFile(_userId, file._fileId); }, ErrorCode::FILE_CACHE_INVALIDATION_ERROR);
+    EXPECT_TRUE(_fileData->getFileInfoById(file._fileId));
+    EXPECT_FALSE(_fileData->getFileInfoFromCache(file._fileId));
+}
+
+TEST_F(FileBusinessTest, DelayedDeleteRemovesCachesRefilledAfterDatabaseDeletion) {
+    //1.保存文件和工作表映射，并预先填入两类缓存
+    const auto file = makeFile();
+    WorksheetInfo worksheet;
+    worksheet._fileId = file._fileId;
+    worksheet._worksheetName = "销售明细";
+    worksheet._dbTableName = "sales_" + file._fileId;
+    const std::vector<WorksheetInfo> worksheets = {worksheet};
+    _worksheetData->saveWorksheets(file._fileId, worksheets);
+    _fileData->updateFileCache(file);
+    _worksheetData->updateWorksheetCache(file._fileId, worksheets);
+
+    //2.等待删除线程完成数据库删除，此时请求应仍在等待第二次缓存清理
+    auto deletion = std::async(std::launch::async, [&] { _business->deleteFile(_userId, file._fileId); });
+    bool databaseDeleted = false;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (std::chrono::steady_clock::now() < deadline) {
+        if (!_fileData->getFileInfoById(file._fileId)) {
+            databaseDeleted = true;
+            break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    EXPECT_TRUE(databaseDeleted);
+    const bool deletionPending = deletion.wait_for(std::chrono::milliseconds(0)) == std::future_status::timeout;
+    EXPECT_TRUE(deletionPending);
+
+    //3.模拟较早读到旧记录的请求，在数据库删除后才将旧文件信息和映射回填到 Redis
+    if (databaseDeleted && deletionPending) {
+        _fileData->updateFileCache(file);
+        _worksheetData->updateWorksheetCache(file._fileId, worksheets);
+    }
+
+    //4.第二次清理必须移除这两类旧缓存，数据库中的映射也应随文件记录删除
+    EXPECT_NO_THROW(deletion.get());
+    EXPECT_FALSE(_fileData->getFileInfoFromCache(file._fileId));
+    EXPECT_FALSE(_worksheetData->getWorksheetsFromCache(file._fileId));
+    EXPECT_TRUE(_worksheetData->getWorksheetsByFileId(file._fileId).empty());
+}
+
 TEST_F(FileBusinessTest, RealExcelUploadParsesByIdSavesMappingsAndDownloadsExactBinary) {
     startFastDfs();
     startDependencies();
@@ -135,7 +195,9 @@ TEST_F(FileBusinessTest, RealExcelUploadParsesByIdSavesMappingsAndDownloadsExact
                 ErrorCode::FILE_ACCESS_DENIED);
     expectError([&] { _business->getWorksheetDBTables("invalid-session", id, "invalid"); },
                 ErrorCode::FILE_SESSION_INVALID);
-    expectError([&] { _business->previewExcel(_userId, id, 0, 0); }, ErrorCode::FILE_DEPENDENCY_NOT_READY);
+    const chat2Data::fileService::PreviewExcelResult preview = _business->previewExcel(_userId, id, 0, 0);
+    EXPECT_EQ(preview.file_id(), id);
+    EXPECT_EQ(preview.excel_data().sheets_size(), 2);
     expectError([&] { _business->previewExcel(_userId, id, -1, 50); }, ErrorCode::FILE_INVALID_ARGUMENT);
     expectError([&] { _business->handleFileChatSessionMap(_userId, id, "chat-id"); },
                 ErrorCode::FILE_DEPENDENCY_NOT_READY);
@@ -148,7 +210,9 @@ TEST_F(FileBusinessTest, RealExcelUploadParsesByIdSavesMappingsAndDownloadsExact
     EXPECT_TRUE(bitefdfs::FDFSClient::remove(info._fdfsFileId));
 }
 
+/** @brief SQLite 上传后查询原名和 FastDFS ID，拒绝其他用户访问。 */
 TEST_F(FileBusinessTest, SQLiteUploadBuildsMetadataAndInternalLookupReturnsFastDfsId) {
+    //1.上传含零字节的 SQLite 测试内容并核对保存的元数据
     startFastDfs();
     startDependencies();
     const std::string content("SQLite format 3\0binary\0content", 30);
@@ -159,7 +223,10 @@ TEST_F(FileBusinessTest, SQLiteUploadBuildsMetadataAndInternalLookupReturnsFastD
     EXPECT_EQ(info._fileExt, ".db");
     EXPECT_TRUE(info._chatSessionId.empty());
     EXPECT_EQ(_business->downloadFile(_userId, id), content);
-    EXPECT_EQ(_business->getSQLiteFile("valid-session", id, "sqlite-lookup"), info._fdfsFileId);
+    //2.同一条元数据提供下载 ID 和原始文件名
+    const FileInfo lookup = _business->getSQLiteFile("valid-session", id, "sqlite-lookup");
+    EXPECT_EQ(lookup._fdfsFileId, info._fdfsFileId);
+    EXPECT_EQ(lookup._fileName, info._fileName);
     EXPECT_TRUE(_worksheetData->getWorksheetsByFileId(id).empty());
     expectError([&] { _business->getSQLiteFile("other-session", id, "denied"); }, ErrorCode::FILE_ACCESS_DENIED);
     expectError([&] { _business->uploadSQLiteFile(_userId, "wrong.xlsx", content); },
