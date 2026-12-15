@@ -2,7 +2,10 @@
 const PreviewManager = {
     // 状态管理
     isPreviewMode: false,
-    isExcelPreviewMode: false,
+    excelPreviewFileId: null, // 修改预览仅对当前工作簿生效，切换文件时不沿用旧状态。
+    get isExcelPreviewMode() {
+        return !!this.excelPreviewFileId && this.excelPreviewFileId === APP_STATE.currentFile?.id;
+    },
     hasModifications: false,
     modifiedTables: new Set(),
     currentConnectionId: null,
@@ -63,6 +66,11 @@ const PreviewManager = {
         // 监听文件加载事件（用于Excel文件）
         document.addEventListener('excelFileLoaded', (event) => {
             console.log('[PreviewManager] 收到excelFileLoaded事件');
+            if (event.detail.fileId !== this.excelPreviewFileId) {
+                this.excelPreviewFileId = null;
+                this.removeExcelPreviewModeStyles();
+                this.updateButtonText();
+            }
             // Excel文件加载时，设置默认连接并检查修改状态
             const currentPage = this.getCurrentPage();
             if (currentPage === 'excel') {
@@ -615,150 +623,57 @@ const PreviewManager = {
         }
     },
 
-    // Excel预览模式切换
+    // 只在完整数据返回后切换按钮和样式。加载失败时保留原画面，方便用户重试。
     async toggleExcelPreviewMode() {
-        console.log('[PreviewManager] toggleExcelPreviewMode 被调用, 当前模式:', this.isExcelPreviewMode);
-
         try {
             if (this.isExcelPreviewMode) {
                 await this.exitExcelPreviewMode();
             } else {
                 await this.enterExcelPreviewMode();
             }
-            console.log('[PreviewManager] toggleExcelPreviewMode 执行完成');
         } catch (error) {
-            console.error('[PreviewManager] toggleExcelPreviewMode 执行失败:', error);
-            throw error;
+            showMessage(error.message || '切换 Excel 预览失败', 'error');
         }
     },
 
-    // 进入Excel预览模式
     async enterExcelPreviewMode() {
-        console.log('[PreviewManager] 进入Excel预览模式');
+        //1.共享连接的修改状态覆盖多个文件，不能根据副表总数推断当前工作簿改了几张表。
+        const fileId = APP_STATE.currentFile?.id;
+        if (!fileId || !this.hasExcelFile()) return;
+        const status = await this.callGetConnectionStatus('excel_default');
+        if (!status.success || !status.result) {
+            throw new Error(status.message || '获取修改状态失败');
+        }
+        if (APP_STATE.currentFile?.id !== fileId) return;
+        if (!status.result.hasModifications) {
+            showMessage('当前没有修改的数据', 'info');
+            return;
+        }
 
-        this.isExcelPreviewMode = true;
+        //2.查询期间如果用户切换了文件，丢弃旧工作簿的响应。
+        const response = await this.loadModifiedExcelPage(fileId, 1, 50);
+        if (APP_STATE.currentFile?.id !== fileId) return;
+        this.excelPreviewFileId = fileId;
+        displayExcelPreview(response.result);
         this.updateButtonText();
-
-        // Excel预览逻辑：尝试从临时表重新加载数据
-        await this.refreshExcelPreviewData();
-
-        // 添加预览模式样式
         this.addExcelPreviewModeStyles();
-
-        if (typeof showMessage === 'function') {
-            showMessage('已进入Excel预览模式，显示修改后的数据', 'info');
-        }
     },
 
-    // 退出Excel预览模式
     async exitExcelPreviewMode() {
-        console.log('[PreviewManager] 退出Excel预览模式');
-
-        this.isExcelPreviewMode = false;
+        const fileId = this.excelPreviewFileId;
+        // 文件服务已按原表返回所有工作表和分页信息，无需再逐表请求数据库。
+        if (fileId && APP_STATE.currentFile?.id === fileId && this.getCurrentPage() === 'excel' && this.hasExcelFile()) {
+            const response = await FileAPI.previewExcel(fileId, 1, 50, true);
+            if (APP_STATE.currentFile?.id !== fileId || this.excelPreviewFileId !== fileId) return;
+            if (!response.success || !response.result?.excelData?.sheets) {
+                throw new Error(response.message || '获取原始工作表失败');
+            }
+            displayExcelPreview(response.result);
+        }
+        this.excelPreviewFileId = null;
         this.updateButtonText();
-
-        // 移除预览模式样式
         this.removeExcelPreviewModeStyles();
-
-        // 重新加载原表数据
-        await this.reloadExcelDataFromOriginalTables();
-
-        if (typeof showMessage === 'function') {
-            showMessage('已退出Excel预览模式', 'info');
-        }
     },
-
-    // 从原表重新加载Excel数据
-    async reloadExcelDataFromOriginalTables() {
-        console.log('[PreviewManager] reloadExcelDataFromOriginalTables 被调用');
-
-        try {
-            const excelFileId = APP_STATE.currentFile?.id;
-            if (!excelFileId) {
-                console.error('[PreviewManager] 没有找到Excel文件ID');
-                return { success: false, message: '没有找到Excel文件ID' };
-            }
-
-            console.log('[PreviewManager] Excel文件ID:', excelFileId);
-
-            // 首先获取Excel文件的worksheet信息
-            const previewResponse = await FileAPI.previewExcel(excelFileId, 1, 50);
-            if (!previewResponse.success || !previewResponse.result) {
-                console.error('[PreviewManager] 获取Excel文件信息失败');
-                return { success: false, message: '获取Excel文件信息失败' };
-            }
-
-            const excelData = previewResponse.result;
-            const worksheets = excelData.excelData?.sheets || [];
-            console.log('[PreviewManager] Excel worksheets:', worksheets.map(w => w.name));
-
-            // 对每个worksheet，获取原表数据（forceOriginal=true）
-            const connectionId = 'excel_default';
-            const originalSheets = [];
-
-            for (const worksheet of worksheets) {
-                // 计算表名
-                const tableName = this.calculateExcelTableName(worksheet.name, excelFileId);
-                console.log('[PreviewManager] 获取原表数据:', tableName);
-
-                // 调用getTableData获取数据，forceOriginal=true
-                const tableDataResponse = await getTableDataWithForceOriginal(connectionId, tableName, 1, 50, true);
-                
-                if (tableDataResponse.success && tableDataResponse.result) {
-                    console.log('[PreviewManager] API响应result详情:', JSON.stringify(tableDataResponse.result).substring(0, 500));
-                    const schema = tableDataResponse.result.tableSchema;
-                    // 正确解析tableData结构：可能是数组，也可能是{rows: [...], currentPage: 1, pageSize: 50}对象
-                    let tableData = schema?.tableData;
-                    if (tableData && typeof tableData === 'object' && !Array.isArray(tableData)) {
-                        // 如果是对象结构，取rows数组
-                        tableData = tableData.rows || [];
-                    }
-                    tableData = tableData || [];
-                    const columnInfo = schema?.columnInfo || [];
-                    const totalRows = schema?.totalRows || (tableData?.length || 0);
-                    
-                    originalSheets.push({
-                        name: worksheet.name,
-                        totalRows: totalRows,
-                        colCount: columnInfo.length || worksheet.colCount || 0,
-                        currentPage: 1,
-                        totalPages: 1,
-                        pageSize: 50,
-                        columns: columnInfo.map(c => c.name || c).filter(Boolean) || worksheet.columns || [],
-                        data: this.convertRowsToSheetData(tableData)
-                    });
-                    console.log('[PreviewManager] 成功获取原表数据:', tableName, '行数:', tableData.length);
-                } else {
-                    // 如果获取失败，使用原始worksheet数据
-                    originalSheets.push(worksheet);
-                    console.warn('[PreviewManager] 获取原表数据失败，使用原始数据:', tableName);
-                }
-            }
-
-            // 构建新的Excel数据并显示
-            const newExcelData = {
-                fileId: excelData.fileId,
-                fileName: excelData.fileName,
-                fileSize: excelData.fileSize,
-                excelData: {
-                    sheets: originalSheets
-                }
-            };
-
-            console.log('[PreviewManager] 显示原表数据');
-            displayExcelPreview(newExcelData);
-
-            return {
-                success: true,
-                message: `成功加载原表数据`
-            };
-
-        } catch (error) {
-            console.error('[PreviewManager] reloadExcelDataFromOriginalTables 异常:', error);
-            return { success: false, message: error.message };
-        }
-    },
-
 
     // 添加Excel预览模式样式
     addExcelPreviewModeStyles() {
@@ -776,219 +691,49 @@ const PreviewManager = {
         }
     },
 
-    // 刷新Excel预览数据
-    async refreshExcelPreviewData() {
-        console.log('[PreviewManager] 刷新Excel预览数据');
-        console.log('[PreviewManager] 当前connectionId:', this.currentConnectionId);
-        console.log('[PreviewManager] Excel文件检测:', this.hasExcelFile());
-        console.log('[PreviewManager] 当前页面:', this.getCurrentPage());
-
-        try {
-            // 检查是否有Excel文件
-            if (!this.hasExcelFile()) {
-                console.log('[PreviewManager] 没有Excel文件，跳过刷新');
-                return;
-            }
-
-            // 对于Excel预览，目前的实现是：
-            // 1. 检查是否有临时表数据（通过API调用）
-            // 2. 如果有，从临时表重新加载数据
-            // 3. 如果没有，显示提示信息
-
-            console.log('[PreviewManager] 开始检查Excel连接状态');
-
-            // 尝试调用GetConnectionStatus来检查是否有Excel相关的修改
-            if (this.currentConnectionId) {
-                console.log('[PreviewManager] 调用GetConnectionStatus API');
-                const response = await this.callGetConnectionStatus(this.currentConnectionId);
-                console.log('[PreviewManager] Excel连接状态:', response);
-
-                if (response.success && response.result) {
-                    const hasMods = response.result.hasTempTables || false;
-                    const tempTables = response.result.tempTables || [];
-
-                    if (hasMods && tempTables.length > 0) {
-                        console.log('[PreviewManager] 发现Excel临时表，准备重新加载数据');
-                        console.log('[PreviewManager] 临时表列表:', tempTables);
-
-                        // 发送Excel数据重新加载请求
-                        try {
-                            console.log('[PreviewManager] 发送Excel数据重新加载请求');
-                            const reloadResult = await this.reloadExcelDataFromTempTables(tempTables);
-                            console.log('[PreviewManager] Excel数据重新加载结果:', reloadResult);
-
-                            if (reloadResult.success) {
-                                if (typeof showMessage === 'function') {
-                                    showMessage(`成功加载 ${tempTables.length} 个修改后的表格数据`, 'success');
-                                }
-                            } else {
-                                if (typeof showMessage === 'function') {
-                                    showMessage('重新加载Excel数据失败: ' + reloadResult.message, 'error');
-                                }
-                            }
-                        } catch (reloadError) {
-                            console.error('[PreviewManager] 重新加载Excel数据异常:', reloadError);
-                            if (typeof showMessage === 'function') {
-                                showMessage('重新加载Excel数据异常', 'error');
-                            }
-                        }
-                    } else {
-                        console.log('[PreviewManager] 没有发现Excel修改');
-                        if (typeof showMessage === 'function') {
-                            showMessage('当前没有修改的数据，显示原始Excel内容', 'info');
-                        }
-                    }
-                }
-            } else {
-                console.log('[PreviewManager] 没有连接ID，跳过API调用');
-                if (typeof showMessage === 'function') {
-                    showMessage('Excel预览模式已开启', 'info');
-                }
-            }
-
-        } catch (error) {
-            console.error('[PreviewManager] 刷新Excel预览数据失败:', error);
-            if (typeof showMessage === 'function') {
-                showMessage('刷新Excel预览数据失败: ' + error.message, 'error');
-            }
+    // 进入修改预览和后续翻页共用同一条查询路径，返回与文件预览相同的工作簿结构。
+    async loadModifiedExcelPage(fileId, pageNumber, pageSize) {
+        //1.两个列表都按工作簿顺序返回。映射不完整时停止查询，防止把数据展示在错误的标签下。
+        let workbook = APP_STATE.currentFile?.data;
+        // 恢复历史会话时可能只有文件 ID。先读取原始预览，取得工作表名称和排列顺序。
+        if (!workbook && APP_STATE.currentFile?.id === fileId) {
+            const original = await FileAPI.previewExcel(fileId, 1, pageSize, true);
+            if (!original.success) throw new Error(original.message || '获取原始工作表失败');
+            workbook = original.result;
         }
-    },
-
-    // 从临时表重新加载Excel数据
-    async reloadExcelDataFromTempTables(tempTables) {
-        console.log('[PreviewManager] reloadExcelDataFromTempTables 被调用');
-        console.log('[PreviewManager] 临时表列表:', tempTables);
-
-        try {
-            // 检查是否有Excel文件ID
-            const excelFileId = APP_STATE.currentFile?.id;
-            if (!excelFileId) {
-                console.error('[PreviewManager] 没有找到Excel文件ID');
-                return { success: false, message: '没有找到Excel文件ID' };
-            }
-
-            console.log('[PreviewManager] Excel文件ID:', excelFileId);
-
-            // 首先获取Excel文件的worksheet信息
-            const previewResponse = await FileAPI.previewExcel(excelFileId, 1, 50);
-            if (!previewResponse.success || !previewResponse.result) {
-                console.error('[PreviewManager] 获取Excel文件信息失败');
-                return { success: false, message: '获取Excel文件信息失败' };
-            }
-
-            const excelData = previewResponse.result;
-            const worksheets = excelData.excelData?.sheets || [];
-            console.log('[PreviewManager] Excel worksheets:', worksheets.map(w => w.name));
-
-            // 对每个worksheet，获取临时表数据
-            const connectionId = 'excel_default';
-            const modifiedSheets = [];
-
-            for (const worksheet of worksheets) {
-                // 计算表名：sanitize(worksheetName) + "_" + fileId
-                const tableName = this.calculateExcelTableName(worksheet.name, excelFileId);
-                console.log('[PreviewManager] 处理worksheet:', worksheet.name, '-> 表名:', tableName);
-
-                // 检查这个表是否有临时表
-                const hasTempTable = tempTables.some(t => t.includes(tableName) || tableName.includes(t.replace('_backup_' + excelFileId, '')));
-                
-                if (hasTempTable || tempTables.includes(tableName)) {
-                    // 有临时表，调用getTableData获取数据（forceOriginal=false会自动获取临时表数据）
-                    const tableDataResponse = await getTableData(connectionId, tableName, 1, 50);
-                    
-                    if (tableDataResponse.success && tableDataResponse.result) {
-                        console.log('[PreviewManager] API响应result详情:', JSON.stringify(tableDataResponse.result).substring(0, 500));
-                        const schema = tableDataResponse.result.tableSchema;
-                        // 正确解析tableData结构：可能是数组，也可能是{rows: [...], currentPage: 1, pageSize: 50}对象
-                        let tableData = schema?.tableData;
-                        if (tableData && typeof tableData === 'object' && !Array.isArray(tableData)) {
-                            // 如果是对象结构，取rows数组
-                            tableData = tableData.rows || [];
-                        }
-                        tableData = tableData || [];
-                        const columnInfo = schema?.columnInfo || [];
-                        const totalRows = schema?.totalRows || (tableData?.length || 0);
-                        
-                        modifiedSheets.push({
-                            name: worksheet.name,
-                            totalRows: totalRows,
-                            colCount: columnInfo.length || worksheet.colCount || 0,
-                            currentPage: 1,
-                            totalPages: 1,
-                            pageSize: 50,
-                            columns: columnInfo.map(c => c.name || c).filter(Boolean) || worksheet.columns || [],
-                            data: this.convertRowsToSheetData(tableData)
-                        });
-                        console.log('[PreviewManager] 成功获取临时表数据:', tableName, '行数:', tableData.length);
-                    } else {
-                        // 如果获取失败，使用原始worksheet数据
-                        modifiedSheets.push(worksheet);
-                        console.warn('[PreviewManager] 获取临时表数据失败，使用原始数据:', tableName);
-                    }
-                } else {
-                    // 没有临时表，使用原始数据
-                    modifiedSheets.push(worksheet);
-                    console.log('[PreviewManager] 没有临时表，使用原始数据:', tableName);
-                }
-            }
-
-            // 构建新的Excel数据并显示
-            const newExcelData = {
-                fileId: excelData.fileId,
-                fileName: excelData.fileName,
-                fileSize: excelData.fileSize,
-                excelData: {
-                    sheets: modifiedSheets
-                }
-            };
-
-            console.log('[PreviewManager] 显示修改后的Excel数据');
-            displayExcelPreview(newExcelData);
-
-            return {
-                success: true,
-                message: `成功加载临时表数据`,
-                tempTables: tempTables
-            };
-
-        } catch (error) {
-            console.error('[PreviewManager] reloadExcelDataFromTempTables 异常:', error);
-            return { success: false, message: error.message };
+        const sheets = workbook?.excelData?.sheets;
+        if (workbook?.fileId !== fileId || !Array.isArray(sheets)) {
+            throw new Error('当前文件缺少工作表信息');
         }
-    },
-
-    // 计算Excel表名（与后端calculateTableName一致）
-    calculateExcelTableName(worksheetName, fileId) {
-        // 将不符合字母、数字、下划线、中文条件的字符替换为_
-        let sanitizedName = '';
-        for (let i = 0; i < worksheetName.length; i++) {
-            const c = worksheetName[i];
-            const code = worksheetName.charCodeAt(i);
-            if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c === '_' || code > 127) {
-                sanitizedName += c;
-            } else {
-                sanitizedName += '_';
-            }
+        const mapping = await FileAPI.getWorksheetDbTables(fileId);
+        const tables = mapping.result?.worksheetDbTables;
+        if (!mapping.success || !Array.isArray(tables) || tables.length !== sheets.length ||
+            tables.some(name => typeof name !== 'string' || !name)) {
+            throw new Error(mapping.message || '工作表与数据库表的映射不完整');
         }
-        return sanitizedName + '_' + fileId;
-    },
 
-    // 将数据库行数据转换为sheet格式的数据
-    convertRowsToSheetData(rows) {
-        if (!rows || !Array.isArray(rows)) {
-            return [];
-        }
-        return rows.map(row => {
-            if (row.cells) {
-                return row.cells;
-            } else if (Array.isArray(row)) {
-                return row;
-            } else if (typeof row === 'object') {
-                // 如果是对象，转为数组
-                return Object.values(row);
+        //2.只传原表的真实名称，由数据库服务选择本用户的副表。未修改的工作表会自动读取原表。
+        const modifiedSheets = [];
+        for (const [index, sheet] of sheets.entries()) {
+            const response = await getTableData('excel_default', tables[index], pageNumber, pageSize);
+            const schema = response.result?.tableSchema;
+            const page = schema?.tableData;
+            if (!response.success || !Array.isArray(schema?.columnInfo) || !Array.isArray(page?.rows)) {
+                throw new Error(response.message || '获取工作表数据失败');
             }
-            return [row];
-        });
+            // 总行数和总页数来自数据库，当前页只有部分数据，不能用 rows.length 推算。
+            modifiedSheets.push({
+                name: sheet.name,
+                columns: schema.columnInfo.map(column => column.name),
+                colCount: schema.columnInfo.length,
+                data: page.rows,
+                totalRows: page.totalRows,
+                currentPage: page.currentPage,
+                totalPages: page.totalPages,
+                pageSize: page.pageSize
+            });
+        }
+        return { success: true, result: { ...workbook, excelData: { sheets: modifiedSheets } } };
     },
 
     // 绑定拖拽事件

@@ -206,11 +206,30 @@ window.FileAPI = {
         });
     },
     
-    // 预览Excel文件
-    async previewExcel(fileId, pageNumber = 1, pageSize = 50) {
+    // 按工作簿顺序取得物理表名。查询参数统一编码，避免会话或文件 ID 中的特殊字符改变参数边界。
+    async getWorksheetDbTables(fileId) {
+        const query = new URLSearchParams({
+            requestId: APP_STATE.user.requestId || generateRequestId(),
+            sessionId: SessionManager.getSessionId() || '',
+            fileId
+        });
+        return await apiRequest('/api/file/worksheet/tables?' + query, { method: 'GET' });
+    },
+
+    // 翻页和首次加载共用这个入口。只有正在预览修改的文件需要读副表，退出预览时强制读原表。
+    async previewExcel(fileId, pageNumber = 1, pageSize = 50, forceOriginal = false) {
+        if (!forceOriginal && fileId && window.PreviewManager?.excelPreviewFileId === fileId) {
+            const page = await window.PreviewManager.loadModifiedExcelPage(fileId, pageNumber, pageSize);
+            // 翻页请求返回前可能已经切换工作簿，不能让旧数据覆盖当前同名工作表。
+            if (APP_STATE.currentFile?.id !== fileId || window.PreviewManager.excelPreviewFileId !== fileId) {
+                return { success: false, message: '已切换预览' };
+            }
+            return page;
+        }
+
         const url = CONFIG.API_BASE_URL + CONFIG.FILE_SERVER.PREVIEW_EXCEL;
         const data = {
-            requestId: APP_STATE.user.requestId,
+            requestId: APP_STATE.user.requestId || generateRequestId(),
             sessionId: SessionManager.getSessionId() || '',
             fileId: fileId,
             pageNumber: pageNumber,

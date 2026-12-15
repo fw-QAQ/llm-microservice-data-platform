@@ -147,12 +147,16 @@ public:
      * @param etcdAddress 非空 Etcd 地址。
      * @param serviceNames 非空服务列表；名称不能重复、为空或包含路径分隔符。
      * @param userServiceName 用户 RPC 使用的服务名，默认 userService；应与列表中的用户服务名一致。
+     * @param dbServiceName 数据库 RPC 使用的服务名，与监控列表中的数据库服务名一致。
+     * @param fileServiceName 文件 RPC 使用的服务名，默认 FileService；应与列表中的文件服务名一致。
      * @return 当前构建器，支持链式配置。
      * @throws std::invalid_argument 配置不合法。
      * @throws std::logic_error 已经成功构建服务器。
      */
     GatewayServerBuilder& setServiceDiscovery(std::string etcdAddress, std::vector<std::string> serviceNames,
-                                              std::string userServiceName = "userService");
+                                              std::string userServiceName = "userService",
+                                              std::string fileServiceName = "FileService",
+                                              std::string dbServiceName = "DataBaseService");
 
     /**
      * @brief 分步构建服务发现、HTTP 和接口实例，绑定路由并启动服务器。
@@ -168,6 +172,8 @@ private:
     std::string _etcdAddress;  // 服务发现使用的 Etcd 地址。
     std::vector<std::string> _serviceNames;  // 允许维护节点的服务名称集合。
     std::string _userServiceName;  // 用户接口获取 RPC 信道使用的名称，随配置传入接口对象。
+    std::string _dbServiceName;  // 传给接口层的数据库服务名，必须与实际注册名一致。
+    std::string _fileServiceName;  // 文件接口获取 RPC 信道使用的名称，随配置传入接口对象。
     std::shared_ptr<biterpc::SvcChannels> _serviceChannels;  // 构建期间保存信道管理器，成功后交由服务器组件持有。
     std::shared_ptr<bitesvc::SvcWatcher> _serviceWatcher;  // 构建期间保存监控对象，成功后交由服务器组件持有。
     std::shared_ptr<GatewayServer> _server;  // 保存成功构建的服务器，重复 build 时复用。

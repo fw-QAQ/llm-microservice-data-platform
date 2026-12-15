@@ -445,7 +445,8 @@ TEST_F(GatewayStaticFilesTest, ServesStaticFilesFromRootAndPreservesOtherRoutes)
     for (const auto& path : {"/api/file/upload/info", "/api/db/connect", "/api/ai/models"}) {
         const auto response = _client->Post(path, "{}", "application/json");
         ASSERT_TRUE(response);
-        EXPECT_EQ(response->status, 501);
+        // 文件和数据库接口已接入，空请求返回 400，AI 接口仍保留占位响应。
+        EXPECT_EQ(response->status, std::string(path) == "/api/ai/models" ? 501 : 400);
     }
 }
 

@@ -2740,9 +2740,29 @@ window.downloadFile = async function(fileId) {
     }
 }
 
+// 使用页面内的确认框询问是否删除文件，只有明确确认才继续调用删除接口。
+function confirmFileDeletion(fileId) {
+    const dialog = document.getElementById('file-delete-dialog');
+    if (dialog.open) {
+        return Promise.resolve(false);
+    }
+
+    const file = APP_STATE.files.find(item => (item.fileId || item.id) === fileId);
+    const fileName = file && (file.fileName || file.name);
+    document.getElementById('file-delete-message').textContent = fileName
+        ? `确定要删除文件“${fileName}”吗？` : '确定要删除这个文件吗？';
+    dialog.returnValue = 'cancel';
+
+    // 原生 dialog 管理焦点与 Escape；关闭后仅以按钮返回值判断是否确认。
+    return new Promise(resolve => {
+        dialog.addEventListener('close', () => resolve(dialog.returnValue === 'delete'), { once: true });
+        dialog.showModal();
+    });
+}
+
 // 删除文件
 async function deleteFile(fileId) {
-    if (!confirm('确定要删除这个文件吗？')) {
+    if (!await confirmFileDeletion(fileId)) {
         return;
     }
     
@@ -4641,7 +4661,17 @@ function displayTablePreview(tableSchema) {
                     if (cellData !== null && cellData !== undefined && isBlobType(columnType)) {
                         td.textContent = decodeBase64ToHex(String(cellData));
                     } else {
-                        td.textContent = cellData !== null && cellData !== undefined ? String(cellData) : '';
+                        let displayValue = cellData !== null && cellData !== undefined ? String(cellData) : '';
+                        // 浮点数转成协议文本后可能出现 59.899999999999999，按同一数值的简短文本显示。
+                        // 只处理浮点列里的十进制数字，保留 DECIMAL、大整数和文本原文，避免丢失精度或前导零。
+                        if (/^(FLOAT|DOUBLE|REAL)\b/i.test(String(columnType || '').trim())
+                            && /^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(displayValue)) {
+                            const number = Number(displayValue);
+                            if (Number.isFinite(number)) {
+                                displayValue = String(number);
+                            }
+                        }
+                        td.textContent = displayValue;
                     }
                     row.appendChild(td);
                 });

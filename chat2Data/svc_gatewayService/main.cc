@@ -69,7 +69,8 @@ int main(int argc, char* argv[]) {
         GatewayService::GatewayServerBuilder builder;
         auto gateway = builder.setHttpServer(FLAGS_gateway_host, FLAGS_gateway_port)
             .setServiceDiscovery(FLAGS_etcd_addr,
-                {FLAGS_user_service, FLAGS_file_service, FLAGS_db_service, FLAGS_ai_service}, FLAGS_user_service)
+                {FLAGS_user_service, FLAGS_file_service, FLAGS_db_service, FLAGS_ai_service},
+                FLAGS_user_service, FLAGS_file_service, FLAGS_db_service)
             .build();
         // build 按约定返回已启动的服务器；start 支持幂等调用，可安全复用启动入口。
         if (!gateway->start()) {

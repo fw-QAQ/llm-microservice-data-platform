@@ -456,6 +456,20 @@
         </div>
     </div>
 
+    <!-- 文件删除确认框 -->
+    <dialog id="file-delete-dialog" class="file-delete-dialog" aria-labelledby="file-delete-title"
+            aria-describedby="file-delete-message file-delete-warning">
+        <form method="dialog">
+            <h2 id="file-delete-title">删除文件</h2>
+            <p id="file-delete-message">确定要删除这个文件吗？</p>
+            <p id="file-delete-warning" class="file-delete-warning">删除后无法恢复，请确认后继续。</p>
+            <div class="file-delete-actions">
+                <button type="submit" value="cancel" class="file-delete-cancel" autofocus>取消</button>
+                <button type="submit" value="delete" class="file-delete-confirm">确定删除</button>
+            </div>
+        </form>
+    </dialog>
+
     <!-- 引入ECharts图表库 -->
     <script src="https://cdn.jsdelivr.net/npm/echarts@5.4.3/dist/echarts.min.js"></script>
     

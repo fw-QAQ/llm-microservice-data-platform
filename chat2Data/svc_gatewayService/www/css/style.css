@@ -2448,3 +2448,78 @@ body {
     background: #e0e0e0;
     margin: 20px 0;
 }
+
+/* 只用于文件删除确认框，不改变现有按钮或页面布局。 */
+.file-delete-dialog {
+    position: fixed;
+    inset: 0;
+    width: min(420px, calc(100vw - 32px));
+    max-height: calc(100vh - 32px);
+    margin: auto;
+    padding: 24px;
+    border: none;
+    border-radius: 12px;
+    color: #333;
+    box-shadow: 0 20px 48px rgba(15, 23, 42, 0.22);
+}
+
+.file-delete-dialog::backdrop {
+    background: rgba(15, 23, 42, 0.42);
+}
+
+.file-delete-dialog h2 {
+    margin-bottom: 12px;
+    font-size: 1.2rem;
+}
+
+.file-delete-dialog p {
+    overflow-wrap: anywhere;
+}
+
+.file-delete-warning {
+    margin-top: 8px;
+    color: #6b7280;
+    font-size: 0.875rem;
+}
+
+.file-delete-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 12px;
+    margin-top: 24px;
+}
+
+.file-delete-dialog button {
+    padding: 9px 18px;
+    border: 1px solid #d1d5db;
+    border-radius: 6px;
+    font: inherit;
+    font-size: 0.9rem;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.file-delete-dialog .file-delete-cancel {
+    background: #fff;
+    color: #4b5563;
+}
+
+.file-delete-dialog .file-delete-cancel:hover {
+    background: #f3f4f6;
+}
+
+.file-delete-dialog .file-delete-confirm {
+    border-color: #dc2626;
+    background: #dc2626;
+    color: #fff;
+}
+
+.file-delete-dialog .file-delete-confirm:hover {
+    border-color: #b91c1c;
+    background: #b91c1c;
+}
+
+.file-delete-dialog button:focus-visible {
+    outline: 2px solid #667eea;
+    outline-offset: 3px;
+}

@@ -397,7 +397,16 @@ function renderTable(data, container) {
         html += `<tr style="background: ${index % 2 === 0 ? '#ffffff' : '#f9fafb'};">`;
         row.forEach((cell, colIndex) => {
             const colType = columnTypes && columnTypes[colIndex];
-            const cellStr = cell != null ? String(cell) : '';
+            let cellStr = cell != null ? String(cell) : '';
+            // 查询结果与数据库表预览采用相同的浮点显示规则，例如把 19.899999999999999 显示为 19.9。
+            // DECIMAL 和大整数继续使用接口原文；统一转 Number 会让这些列丢失有效数字。
+            if (/^(FLOAT|DOUBLE|REAL)\b/i.test(String(colType || '').trim())
+                && /^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(cellStr)) {
+                const number = Number(cellStr);
+                if (Number.isFinite(number)) {
+                    cellStr = String(number);
+                }
+            }
             // 根据列类型判断是否为 BLOB 类型，如果是则进行 base64 解码
             const displayValue = (isBlobType(colType) && cellStr) ? decodeBase64ToHex(cellStr) : cellStr;
             html += `<td style="padding: 12px; border: 1px solid #e5e7eb;">${displayValue}</td>`;

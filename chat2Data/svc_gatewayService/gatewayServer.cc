@@ -309,7 +309,7 @@ void GatewayServer::stopServiceDiscovery() {
 GatewayServerBuilder::GatewayServerBuilder()
     : _address("0.0.0.0"), _port(9000), _etcdAddress("http://dev-etcd:2379"),
       _serviceNames{"userService", "FileService", "DataBaseService", "AIService"},
-      _userServiceName("userService") {
+      _userServiceName("userService"), _dbServiceName("DataBaseService"), _fileServiceName("FileService") {
     INF("{}", "网关服务器构建器初始化完成");
 }
 
@@ -326,7 +326,8 @@ GatewayServerBuilder& GatewayServerBuilder::setHttpServer(std::string address, i
 }
 
 GatewayServerBuilder& GatewayServerBuilder::setServiceDiscovery(
-    std::string etcdAddress, std::vector<std::string> serviceNames, std::string userServiceName) {
+    std::string etcdAddress, std::vector<std::string> serviceNames,
+    std::string userServiceName, std::string fileServiceName, std::string dbServiceName) {
     if (_server) {
         ERR("{}", "服务发现配置修改失败: 服务器已经构建");
         throw std::logic_error("成功构建后不能修改当前构建器的配置");
@@ -346,6 +347,8 @@ GatewayServerBuilder& GatewayServerBuilder::setServiceDiscovery(
     _etcdAddress = std::move(etcdAddress);
     _serviceNames = std::move(serviceNames);
     _userServiceName = std::move(userServiceName);
+    _fileServiceName = std::move(fileServiceName);
+    _dbServiceName = std::move(dbServiceName);
     INF("配置 Etcd 地址: {}，监控服务数: {}", _etcdAddress, _serviceNames.size());
     return *this;
 }
@@ -369,7 +372,7 @@ std::shared_ptr<GatewayServer> GatewayServerBuilder::build() {
 
         //3.创建接口和 HTTP 实例，设置读写超时与端口复用策略
         auto serviceImpl = std::make_unique<GatewayServiceImpl>(
-            _serviceChannels, _serviceWatcher, _userServiceName);
+            _serviceChannels, _serviceWatcher, _userServiceName, _fileServiceName, _dbServiceName);
         auto httpServer = std::make_unique<httplib::Server>();
         // httplib 的两个超时参数分别是秒和额外微秒，300/0 对应完整五分钟。
         httpServer->set_read_timeout(HTTP_TIMEOUT_SECONDS, 0);
