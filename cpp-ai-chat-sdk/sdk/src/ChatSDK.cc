@@ -13,8 +13,8 @@
 
 namespace ai_chat_sdk {
 
-ChatSDK::ChatSDK(const std::string& dbName)
-    : _sessionManager(dbName)
+ChatSDK::ChatSDK(const std::string& dbName, SessionIdFormat format)
+    : _sessionManager(dbName, format)
 {
     INF("ChatSDK created");
 }
@@ -476,6 +476,19 @@ void ChatSDK::sendMessageStream(
     const std::string& message,
     std::function<void(const std::string&, bool)> callback
 ) {
+    sendMessageStream(sessionId, message, std::move(callback), true);
+}
+
+bool ChatSDK::addMessage(const std::string& sessionId, const Message& message) {
+    return _sessionManager.addMessage(sessionId, message);
+}
+
+void ChatSDK::sendMessageStream(
+    const std::string& sessionId,
+    const std::string& message,
+    std::function<void(const std::string&, bool)> callback,
+    bool saveHistory
+) {
     // ========== 1. 检查 SDK 状态 ==========
 
     if (!_initialized) {
@@ -527,22 +540,18 @@ void ChatSDK::sendMessageStream(
         std::to_string(it->second->max_tokens);
 
 
-    // ========== 5. 保存用户消息 ==========
-    // 构造 user Message 并保存。
-    // 如果保存失败，直接 return。
-        Message userMessage = Message("user",message);
-    if(!_sessionManager.addMessage(sessionId, userMessage))
-    {
+    //5.普通对话先保存用户原文。内部提示词仅供本次推理使用。
+    Message userMessage("user", message);
+    if (saveHistory && !_sessionManager.addMessage(sessionId, userMessage)) {
         ERR("Failed to save user message");
         return;
     }
 
-
-    // ========== 6. 获取历史消息 ==========
-    // 获取完整历史消息 history。
-    // 如果历史消息为空，直接 return。
-    std::vector<Message> history =
-        _sessionManager.getSessionHistory(sessionId);
+    //6.历史列表是副本。未自动保存时，要把本次输入补到副本末尾，首轮可以没有旧消息。
+    std::vector<Message> history = _sessionManager.getSessionHistory(sessionId);
+    if (!saveHistory) {
+        history.push_back(std::move(userMessage));
+    }
 
     if (history.empty()) {
         ERR("Failed to get session history");
@@ -589,26 +598,18 @@ void ChatSDK::sendMessageStream(
     }
 
 
-    // ========== 10. 保存完整助手回复 ==========
-
-    // 使用完整 response 构造 assistant Message。
-    // 保存到 SessionManager。
-    // 如果保存失败，直接 return。
-    Message assistantMessage("assistant",response);
-    if(!_sessionManager.addMessage(sessionId, assistantMessage))
-    {
-        ERR("Failed to save assistant message");
-        return;
+    //10.只自动保存普通对话。数据分析由调用方补齐图表数据后再写入。
+    if (saveHistory) {
+        Message assistantMessage("assistant", response);
+        if (!_sessionManager.addMessage(sessionId, assistantMessage)) {
+            ERR("Failed to save assistant message");
+            return;
+        }
     }
 
-
-    // ========== 11. 通知客户端成功完成 ==========
-
-    // 调用 callback("", true)。
-    // 输出成功日志。
-    callback("",true);
+    //11.完成标记只代表本次模型调用成功。
+    callback("", true);
     INF("get streamMessages successfully");
-    return;
 }
 
 } // namespace ai_chat_sdk

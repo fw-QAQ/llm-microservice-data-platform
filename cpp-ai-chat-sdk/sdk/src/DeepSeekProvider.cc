@@ -170,11 +170,7 @@ std::string DeepSeekProvider::sendMessageStream(
 
   // 读取 temperature 和 max_tokens。
   // 对参数进行合理的合法性检查。
-  double temperature = 0.7;
-  int max_tokens = 2048;
-  if (request_param.find("temperature") != request_param.end()) {
-    temperature = std::stod(request_param.at("temperature"));
-  }
+  int max_tokens = 4096;
   if (request_param.find("max_tokens") != request_param.end()) {
     max_tokens = std::stoi(request_param.at("max_tokens"));
   }
@@ -200,8 +196,8 @@ std::string DeepSeekProvider::sendMessageStream(
   }
 
   root["messages"] = json_messages;
-  root["temperature"] = temperature;
   root["max_tokens"] = max_tokens;
+  root["thinking"]["type"] = "enabled";
   // 使用已经封装的 JSON 序列化接口
   std::string request_body;
 

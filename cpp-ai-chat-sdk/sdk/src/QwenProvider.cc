@@ -175,7 +175,7 @@ std::string QwenProvider::sendMessageStream(
   // 每条消息保留 role 与 content。
 
   Json::Value root(Json::objectValue);
-  root["enable_thinking"] = false;
+  root["enable_thinking"] = true;
   root["model"] = getModelName().c_str();
   root["stream"] = true;
 

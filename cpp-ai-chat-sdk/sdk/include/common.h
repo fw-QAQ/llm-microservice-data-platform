@@ -8,6 +8,9 @@
 
 namespace ai_chat_sdk {
 
+// DEFAULT 保留历史会话格式，COMPACT 供业务表只接受 32 个字符的应用使用。
+enum class SessionIdFormat { DEFAULT, COMPACT };
+
 // 单条聊天消息
 struct Message {
     std::string id; // 消息 ID，唯一标识符
@@ -47,7 +50,7 @@ struct Config {
 
     double temperature = 0.7;
 
-    int max_tokens = 2048;
+    int max_tokens = 4096;
 };
 
 

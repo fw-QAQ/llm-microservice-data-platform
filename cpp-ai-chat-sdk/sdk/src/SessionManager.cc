@@ -67,6 +67,11 @@ std::string SessionManager::generateMessageId()
 
 std::string SessionManager::generateSessionId()
 {
+    // 16 字节随机数编码为 32 个十六进制字符，直接作为主键，避免截断长 ID。
+    if (_format == SessionIdFormat::COMPACT) {
+        return generateRandomSuffix();
+    }
+
     int64_t count =
         _session_counter.fetch_add(1) + 1;
 
@@ -85,9 +90,9 @@ std::string SessionManager::generateSessionId()
 }
 
 SessionManager::SessionManager(
-    const std::string& dbName
+    const std::string& dbName, SessionIdFormat format
 )
-    : _dataManager(dbName)
+    : _format(format), _dataManager(dbName)
 {
     // 从数据库读取全部会话的基本信息
     auto sessions = _dataManager.getAllSessions();

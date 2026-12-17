@@ -19,7 +19,8 @@ class SessionManager {
 public:
     // 构造函数：初始化数据库并恢复历史会话
     explicit SessionManager(
-        const std::string& dbName = "chatDB.db"
+        const std::string& dbName = "chatDB.db",
+        SessionIdFormat format = SessionIdFormat::DEFAULT
     );
 
     // 创建会话
@@ -78,6 +79,7 @@ private:
 private:
 
     // 数据库管理对象
+    const SessionIdFormat _format;  // 仅影响新建会话，读取历史记录仍使用原始 ID。
     DataManager _dataManager;
 
     // 内存中的会话缓存
