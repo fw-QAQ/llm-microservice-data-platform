@@ -65,7 +65,7 @@ public:
     std::string downloadFile(const std::string& userId, const std::string& fileId);
     /**
      * @brief 删除用户指定的文件及工作表映射，使该文件从用户文件列表中移除。
-     * @note 先清理动态表或 SQLite 下载连接，再删除 FastDFS 原文件，随后删除两类缓存及数据库记录，
+     * @note 先通知 AI 服务删除所有关联会话及消息，再清理动态表或 SQLite 下载连接，再删除 FastDFS 原文件，随后删除两类缓存及数据库记录，
      *       等待 500 毫秒后再次删除这两类缓存，最后返回成功。
      *       首次缓存删除失败时停止删除数据库；MySQL 故障时保留记录以便重试。
      *       第二次缓存删除失败会报告异常，此时数据库记录已经删除；FastDFS 原文件已不存在也视为删除完成。
@@ -89,11 +89,11 @@ public:
     /**
      * @brief 将文件与聊天会话关联，为点击聊天会话列表项后跳转到智能 Excel 页面提供文件对应关系。
      * @param chatSessionId 要关联的聊天会话 ID，与用户登录 sessionId 不同。
-     * @note TODO：接入 AI 子服务验证聊天会话归属并建立关联，再保存文件的聊天会话 ID、删除旧缓存。
-     *       当前校验文件归属、类型、上传情况及聊天会话 ID 后，抛出 FILE_DEPENDENCY_NOT_READY，尚不保存关联。
+     * @param requestId 网关请求 ID，内部直接调用时可留空。
+     * @note 仅维护已绑定的 Excel 入口，归属不符或关联不存在时抛项目异常。
      */
     void handleFileChatSessionMap(const std::string& userId, const std::string& fileId,
-                                  const std::string& chatSessionId);
+                                  const std::string& chatSessionId, const std::string& requestId = "");
     /**
      * @brief 保存用户在智能 DB 页面上传的 SQLite 文件，供后续连接和操作该数据库使用。
      * @return 新生成的文件 ID；文件信息按 .db 内容的实际字节数保存，不调用 Excel 解析接口。

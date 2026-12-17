@@ -78,3 +78,7 @@ compile_commands.json
 /chat2Data/test/svc_dbService/rpcImpl/rpcImplTest
 /chat2Data/test/svc_dbService/mysqlBusiness/mysqlBusinessTest
 /chat2Data/test/svc_dbService/rpcServer/rpcServerTest
+
+# AI 会话 RPC 和网关 HTTP 测试可执行文件。
+/chat2Data/test/svc_aiService/rpcImpl/aiServiceImplTest
+/chat2Data/test/svc_gatewayService/aiService/gatewayAIServiceTest

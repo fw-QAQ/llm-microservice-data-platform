@@ -1,0 +1,4 @@
+-- 没有关联文件时使用 NULL，文件删除后清理引用该文件的会话元数据。
+ALTER TABLE `tbl_chatSession`
+  ADD CONSTRAINT `chatSession_fileId_fk`
+  FOREIGN KEY (`fileId`) REFERENCES `tbl_fileInfo` (`fileId`) ON DELETE CASCADE;

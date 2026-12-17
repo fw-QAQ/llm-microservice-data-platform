@@ -23,6 +23,11 @@ target_include_directories(chat2_data_common PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/common>
 )
 
+if(NOT TARGET chat_sdk)
+    add_subdirectory("${CHAT2_DATA_SOURCE_DIRECTORY}/../cpp-ai-chat-sdk"
+        "${CMAKE_CURRENT_BINARY_DIR}/chat-sdk" EXCLUDE_FROM_ALL)
+endif()
+
 add_subdirectory(proto)
 add_subdirectory(data)
 add_subdirectory(svc_gatewayService)
@@ -31,6 +36,7 @@ add_subdirectory(svc_notifyService)
 add_subdirectory(svc_excelParserService)
 add_subdirectory(svc_fileService)
 add_subdirectory(svc_dbService)
+add_subdirectory(svc_aiService)
 
 include(CTest)
 if(BUILD_TESTING)
@@ -89,5 +95,6 @@ if(BUILD_TESTING)
     add_subdirectory(test/svc_notifyService)
     add_subdirectory(test/svc_excelParserService)
     add_subdirectory(test/svc_fileService)
+    add_subdirectory(test/svc_aiService)
     add_subdirectory(test/svc_dbService)
 endif()

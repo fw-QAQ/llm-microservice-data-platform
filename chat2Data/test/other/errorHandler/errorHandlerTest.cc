@@ -18,11 +18,24 @@ TEST(ErrorHandlerTest, SuccessHasZeroCodeAndExpectedDescription) {
     EXPECT_EQ(getServiceName(ErrorCode::SUCCESS), "操作成功");
 }
 
+// 新增发送消息的错误码都应具有 AI 服务归属和可展示的错误说明。
+TEST(ErrorHandlerTest, MessageErrorsHaveDescriptions) {
+    //1.逐一检查当前消息模块的连续错误码。
+    for (int value = static_cast<int>(ErrorCode::AI_STREAM_ERROR);
+         value <= static_cast<int>(ErrorCode::AI_DEPENDENCY_ERROR); ++value) {
+        const ErrorCode code = static_cast<ErrorCode>(value);
+        EXPECT_EQ(getServiceName(code), "aiService");
+        EXPECT_NE(error2String(code), "未知错误");
+    }
+}
+
+// 未定义的数值保持未知错误，避免后续扩展错误码时误用。
 TEST(ErrorHandlerTest, UndefinedCodesHaveUnknownDescription) {
     // 排除已定义的服务错误码，不能仅凭区间返回成功描述。
     for (int value = 117; value <= 799; ++value) {
         if ((value >= 200 && value <= 219) || (value >= 300 && value <= 324) || (value >= 400 && value <= 408)
-            || (value >= 500 && value <= 505)) {
+            || (value >= 500 && value <= 505)
+            || (value >= 600 && value <= static_cast<int>(ErrorCode::AI_DEPENDENCY_ERROR))) {
             continue;
         }
         SCOPED_TRACE(value);
@@ -170,7 +183,7 @@ TEST(Chat2DataExceptionTest, FormatsMessagesForEveryService) {
         {300, "[dbService]: 数据库配置或参数无效"},
         {400, "[excelService]: Excel解析服务参数无效"},
         {599, "[notifyService]: 未知错误"},
-        {600, "[aiService]: 未知错误"},
+        {699, "[aiService]: 未知错误"},
         {700, "[gatewayService]: 未知错误"},
     }};
     for (const auto& message : messages) {

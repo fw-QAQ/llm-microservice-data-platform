@@ -10,6 +10,7 @@
 #include <odb/transaction.hxx>
 #include <sw/redis++/queued_redis.h>
 
+#include "chatSessionEntity-odb.hxx"
 #include "errorHandler.h"
 #include "fileData.h"
 #include "fileInfoEntity-odb.hxx"
@@ -154,25 +155,74 @@ bool FileData::updateFastDfsFileId(const std::string& fileId, const std::string&
     }
 }
 
-bool FileData::updateChatSessionId(const std::string& fileId, const std::string& chatSessionId) {
+bool FileData::updateChatSessionId(const std::string& fileId, const std::string& chatSessionId,
+                                   const std::string& userId) {
     try {
-        //1.开启事务，查询文件信息
+        //1.与 AI 服务按相同顺序先锁文件，避免检查关联期间文件被删除或另一个会话完成绑定。
         odb::transaction trans(_database->begin());
-        auto file = _database->query_one<FileInfoEntity>(
+        std::shared_ptr<FileInfoEntity> file = _database->query_one<FileInfoEntity>(
             (odb::query<FileInfoEntity>::fileId == fileId) + " FOR UPDATE");
-        if (!file) {
+        if (!file || file->getFileId() != fileId) {
             trans.commit();
             return false;
         }
-        file->setChatSessionId(chatSessionId);
-        _database->update(*file);
+        if (file->getUserId() != userId) {
+            throw chat2Data::Chat2DataException(chat2Data::ErrorCode::FILE_ACCESS_DENIED);
+        }
+        if (file->getFileExt() != ".xlsx") {
+            throw chat2Data::Chat2DataException(chat2Data::ErrorCode::FILE_INVALID_ARGUMENT);
+        }
+        if (file->getFdfsFileId().empty()) {
+            throw chat2Data::Chat2DataException(chat2Data::ErrorCode::FILE_CONTENT_NOT_UPLOADED);
+        }
 
-        //2.提交后由调用方失效文件缓存
+        //2.文件表只展示最近绑定的 Excel 会话。正常请求只查最新一行，重试旧请求时再核对原关联。
+        using Session = aiService::ChatSessionEntity;
+        using SessionQuery = odb::query<Session>;
+        const std::shared_ptr<Session> latest = _database->query_one<Session>(
+            (SessionQuery::fileId == fileId) + " ORDER BY bindingOrder DESC LIMIT 1");
+        if (!latest) {
+            throw chat2Data::Chat2DataException(chat2Data::ErrorCode::FILE_INVALID_ARGUMENT);
+        }
+        const bool isLatest = latest->getChatSessionId() == chatSessionId;  // 只有最新绑定可以更新入口。
+        std::shared_ptr<Session> target = latest;
+        if (!isLatest) {
+            target = _database->query_one<Session>(SessionQuery::chatSessionId == chatSessionId);
+        }
+        if (!target || target->getChatSessionId() != chatSessionId || target->getFileId() != fileId ||
+            target->getUserId() != userId || target->getSessionType() != "excel") {
+            throw chat2Data::Chat2DataException(chat2Data::ErrorCode::FILE_INVALID_ARGUMENT);
+        }
+
+        //3.旧请求迟到时保留新入口。即使本次没有写入，也让业务层重新清理可能过期的缓存。
+        if (isLatest && latest->getBindingOrder() > 0 && file->getChatSessionId() != chatSessionId) {
+            file->setChatSessionId(chatSessionId);
+            _database->update(*file);
+        }
         trans.commit();
-        INF("文件聊天关联更新完成: fileId={}", fileId);
         return true;
     } catch (const odb::exception& error) {
         ERR("更新文件聊天关联失败: fileId={}, reason={}", fileId, error.what());
+        throw chat2Data::Chat2DataException(chat2Data::ErrorCode::FILE_MYSQL_ERROR);
+    }
+}
+
+std::vector<std::string> FileData::getChatSessionIdsByFileId(const std::string& fileId) {
+    try {
+        //1.文件表只记录最近的 Excel 会话。按外键查找才能覆盖历史会话及 SQLite 会话。
+        odb::transaction trans(_database->begin());
+        odb::result<aiService::ChatSessionEntity> sessions = _database->query<aiService::ChatSessionEntity>(
+            odb::query<aiService::ChatSessionEntity>::fileId == fileId);
+
+        //2.只返回清理所需的 ID，事务结束后再发起 RPC，避免跨进程等待数据库锁。
+        std::vector<std::string> ids;
+        for (const aiService::ChatSessionEntity& session : sessions) {
+            ids.push_back(session.getChatSessionId());
+        }
+        trans.commit();
+        return ids;
+    } catch (const odb::exception&) {
+        ERR("查询待清理的聊天会话失败: fileId={}", fileId);
         throw chat2Data::Chat2DataException(chat2Data::ErrorCode::FILE_MYSQL_ERROR);
     }
 }
@@ -189,7 +239,13 @@ bool FileData::deleteFileInfoById(const std::string& fileId, const std::string& 
             return false;
         }
 
-        //2.由数据库外键级联删除 worksheet，FastDFS 和 Redis 由业务层处理
+        //2.清理期间可能新建会话。持有文件行锁时复查，避免级联删除后丢失还需要通知 SDK 的 ID。
+        if (!_database->query<aiService::ChatSessionEntity>(
+                odb::query<aiService::ChatSessionEntity>::fileId == fileId).empty()) {
+            throw chat2Data::Chat2DataException(chat2Data::ErrorCode::FILE_CONCURRENT_MODIFICATION);
+        }
+
+        //3.由数据库外键级联删除 worksheet，FastDFS 和 Redis 由业务层处理
         _database->erase(*file);
         trans.commit();
         INF("文件及映射删除完成: fileId={}", fileId);

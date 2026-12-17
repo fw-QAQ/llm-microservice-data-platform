@@ -4,6 +4,7 @@
 
 #include <odb/transaction.hxx>
 
+#include "chatSessionData.h"
 #include "fileInfoEntity-odb.hxx"
 #include "testSupport.h"
 
@@ -89,7 +90,9 @@ TEST_F(FileDataTest, CorruptJsonAndRedisCommandErrorsAreNotCacheMisses) {
     expectError([&] { _fileData->getFileInfoFromCache(file._fileId); }, ErrorCode::FILE_REDIS_ERROR);
 }
 
+// 两个上传竞争同一文件，后续变更存储 ID 应保留已经验证过的聊天入口。
 TEST_F(FileDataTest, ConcurrentUploadsKeepFirstIdAndPartialUpdateKeepsChatAssociation) {
+    //1.让两个请求同时尝试保存原文件，只能有一个写入成功。
     const auto file = makeFile();
     auto first = std::async(std::launch::async, [&] {
         return _fileData->updateFastDfsFileId(file._fileId, "first");
@@ -100,13 +103,28 @@ TEST_F(FileDataTest, ConcurrentUploadsKeepFirstIdAndPartialUpdateKeepsChatAssoci
     const bool firstUpdated = first.get();
     const bool secondUpdated = second.get();
     EXPECT_NE(firstUpdated, secondUpdated);
-    ASSERT_TRUE(_fileData->updateChatSessionId(file._fileId, "chat-session"));
+
+    //2.准备真实会话关联，再验证清空存储 ID 不影响聊天入口。
+    aiService::ChatSessionData sessions(_database, _redis);
+    aiService::ChatSessionInfo chat;
+    chat._chatSessionId = "chat-session";
+    chat._userId = _userId;
+    chat._sessionType = "excel";
+    sessions.saveChatSession(chat);
+    sessions.updateSessionFile(chat, file._fileId);
+    ASSERT_TRUE(_fileData->updateChatSessionId(file._fileId, chat._chatSessionId, _userId));
     EXPECT_TRUE(_fileData->updateFastDfsFileId(file._fileId, ""));
     EXPECT_EQ(_fileData->getFileInfoById(file._fileId)->_chatSessionId, "chat-session");
+
+    //3.还原上传标识供删除会话时校验，清理关联后继续验证文件并发删除保护。
+    ASSERT_TRUE(_fileData->updateFastDfsFileId(file._fileId, "restored"));
+    chat._fileId = file._fileId;
+    ASSERT_TRUE(sessions.deleteChatSessionById(chat));
+    ASSERT_TRUE(_fileData->updateFastDfsFileId(file._fileId, ""));
     EXPECT_FALSE(_fileData->deleteFileInfoById(file._fileId, "stale-id"));
     EXPECT_TRUE(_fileData->deleteFileInfoById(file._fileId, ""));
     EXPECT_FALSE(_fileData->updateFastDfsFileId(file._fileId, "late-upload"));
-    EXPECT_FALSE(_fileData->updateChatSessionId(file._fileId, "chat-session"));
+    EXPECT_FALSE(_fileData->updateChatSessionId(file._fileId, chat._chatSessionId, _userId));
 }
 
 TEST_F(FileDataTest, MysqlFailureIsReportedAndNullDependencyIsRejected) {

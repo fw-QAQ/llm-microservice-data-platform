@@ -314,14 +314,14 @@ TEST_F(RpcImplTest, ExcelAttachmentImportsTablesAndPreviewReturnsRows) {
     EXPECT_EQ(previewed.error_code(), static_cast<int>(ErrorCode::DB_SESSION_INVALID));
     EXPECT_FALSE(previewed.has_result());
 
-    //6.聊天关联尚未接入，最后删除本次上传的文件和工作表
+    //6.没有已提交的会话关联，文件服务应拒绝写入，最后删除本次上传的文件和工作表
     rpc::HandleFileChatSessionMapRequest map;
     map.set_user_id(_userId);
     map.set_file_id(id);
     map.set_chat_session_id("chat-session");
     rpc::HandleFileChatSessionMapResponse mapped;
     service.HandleFileChatSessionMap(nullptr, &map, &mapped, nullptr);
-    EXPECT_EQ(mapped.error_code(), static_cast<int>(ErrorCode::FILE_DEPENDENCY_NOT_READY));
+    EXPECT_EQ(mapped.error_code(), static_cast<int>(ErrorCode::FILE_INVALID_ARGUMENT));
     rpc::DeleteFileRequest erase;
     erase.set_user_id(_userId);
     erase.set_file_id(id);

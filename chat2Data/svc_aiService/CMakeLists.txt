@@ -1,0 +1,57 @@
+cmake_minimum_required(VERSION 3.16)
+
+if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR AND NOT TARGET chat2Data::common)
+    project(chat2DataAIService LANGUAGES CXX)
+    option(BUILD_TESTING "Build chat2Data tests" OFF)
+    add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/.." "${CMAKE_CURRENT_BINARY_DIR}/chat2Data")
+    return()
+endif()
+
+find_package(Threads REQUIRED)
+# 按文档顺序提取三个 Markdown 代码块，保留示例中的引号、分号和换行。
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/prompt.md")
+file(READ "${CMAKE_CURRENT_SOURCE_DIR}/prompt.md" templates)
+set(marker "```markdown\n")
+string(LENGTH "${marker}" marker_size)
+foreach(name IN ITEMS ANALYSIS SUMMARY EMAIL)
+    string(FIND "${templates}" "${marker}" start)
+    if(start LESS 0)
+        message(FATAL_ERROR "prompt.md 缺少 ${name} 模板")
+    endif()
+    math(EXPR start "${start} + ${marker_size}")
+    string(SUBSTRING "${templates}" ${start} -1 templates)
+    string(FIND "${templates}" "\n```" end)
+    if(end LESS 0)
+        message(FATAL_ERROR "prompt.md 中 ${name} 模板未闭合")
+    endif()
+    string(SUBSTRING "${templates}" 0 ${end} ${name})
+    string(SUBSTRING "${templates}" ${end} -1 templates)
+endforeach()
+configure_file(prompts.h.in prompts.h @ONLY)
+
+add_library(chat2_data_ai_business STATIC aiBusiness.cc chatSessionMgr.cc promptTemplate.cc aimessageHandler.cc)
+add_dependencies(chat2_data_ai_business chat2_data_proto_codegen)
+target_include_directories(chat2_data_ai_business PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+add_library(chat2Data::aiBusiness ALIAS chat2_data_ai_business)
+target_include_directories(chat2_data_ai_business PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(chat2_data_ai_business PUBLIC chat2Data::data chat_sdk Threads::Threads
+    chat2Data::proto PRIVATE chat2Data::dbDriver)
+
+add_library(chat2_data_ai_rpc STATIC aiServiceImpl.cc)
+add_library(chat2Data::aiRpc ALIAS chat2_data_ai_rpc)
+add_dependencies(chat2_data_ai_rpc generate_aiService_proto)
+target_link_libraries(chat2_data_ai_rpc PUBLIC chat2Data::aiBusiness chat2Data::proto)
+
+add_library(chat2_data_ai_server STATIC aiServer.cc aiServiceBuilder.cc)
+add_library(chat2Data::aiServer ALIAS chat2_data_ai_server)
+target_link_libraries(chat2_data_ai_server PUBLIC chat2Data::aiRpc)
+
+# 正式服务入口与所有测试目标分开构建。
+add_executable(ai_service main.cc)
+set_target_properties(ai_service PROPERTIES OUTPUT_NAME aiService)
+target_link_libraries(ai_service PRIVATE chat2Data::aiServer)
+
+foreach(target IN ITEMS chat2_data_ai_business chat2_data_ai_rpc chat2_data_ai_server ai_service)
+    target_compile_features(${target} PUBLIC cxx_std_17)
+    set_target_properties(${target} PROPERTIES CXX_EXTENSIONS OFF)
+endforeach()

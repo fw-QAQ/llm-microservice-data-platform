@@ -91,7 +91,7 @@ public:
     /**
      * @brief 将对应文件与聊天会话关联的 RPC 接口。
      * @note 文件上传成功后建立关联，供用户点击聊天会话列表项时定位对应文件并跳转到智能 Excel 页面。
-     *       TODO：接入 AI 子服务；当前完成文件和参数检查后返回 FILE_DEPENDENCY_NOT_READY，尚不保存关联。
+     *       由网关在 AI 服务提交会话关联后调用，SQLite 无需此步骤。
      */
     void HandleFileChatSessionMap(google::protobuf::RpcController* controller,
               const chat2Data::fileService::HandleFileChatSessionMapRequest* request,

@@ -50,11 +50,14 @@ public:
      */
     bool updateFastDfsFileId(const std::string& fileId, const std::string& fdfsFileId);
     /**
-     * @brief 保存文件对应的聊天会话 ID，为点击聊天会话后打开对应 Excel 提供文件关联信息。
-     * @note 只修改文件记录的聊天会话 ID；聊天会话归属验证和 AI 服务关联由业务层负责。
+     * @brief 保存文件对应的聊天会话 ID，供文件列表跳转到最近绑定的 Excel 会话。
+     * @note 锁定文件并核对 userId 和已提交的会话关联。较早的关联重试时保留最新入口。
      * @return 更新成功返回 true，文件不存在返回 false；数据库操作失败抛项目异常。
      */
-    bool updateChatSessionId(const std::string& fileId, const std::string& chatSessionId);
+    bool updateChatSessionId(const std::string& fileId, const std::string& chatSessionId,
+                             const std::string& userId);
+    /** @brief 查询文件关联的全部聊天 ID，供级联删除前通知 AI 服务。查询失败抛文件数据库异常。 */
+    std::vector<std::string> getChatSessionIdsByFileId(const std::string& fileId);
     /**
      * @brief 删除文件数据库记录及工作表映射，供文件业务完成用户的删除操作。
      * @param expectedFdfsFileId 本次删除前读取的 FastDFS ID，用于确认文件内容未在此期间变化。

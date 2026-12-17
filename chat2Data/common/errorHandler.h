@@ -91,6 +91,33 @@ enum class ErrorCode : int {
     NOTIFY_QUEUE_FULL = 504,  // 等待队列已满，任务未接收。
     NOTIFY_BUSINESS_ERROR = 505,  // 未分类通知业务异常。
     // AI 子服务：600~699，命名格式 AI_xxx_xxx。
+    AI_INVALID_ARGUMENT = 600,  // 参数无效。
+    AI_MYSQL_ERROR = 601,  // 会话数据库操作失败。
+    AI_REDIS_ERROR = 602,  // 会话缓存操作失败。
+    AI_JSON_ERROR = 603,  // 连接信息或会话缓存格式错误。
+    AI_SESSION_NOT_FOUND = 604,  // 聊天会话不存在。
+    AI_ACCESS_DENIED = 605,  // 无权操作该聊天会话或文件。
+    AI_MODEL_NOT_AVAILABLE = 606,  // 模型不可用。
+    AI_SDK_INIT_ERROR = 607,  // 模型服务初始化失败。
+    AI_SESSION_CREATE_ERROR = 608,  // 创建模型会话失败。
+    AI_SESSION_DELETE_ERROR = 609,  // 删除模型会话失败。
+    AI_SESSION_READ_ERROR = 610,  // 读取模型会话失败。
+    AI_FILE_MISMATCH = 611,  // 文件与聊天会话不匹配。
+    AI_RPC_START_ERROR = 612,  // AI服务监听失败。
+    AI_REGISTER_ERROR = 613,  // AI服务注册或发现失败。
+    AI_SERVER_NOT_RUNNING = 614,  // AI服务器未运行。
+    AI_NOT_IMPLEMENTED = 615,  // 暂不支持发送消息。
+    AI_BUSINESS_ERROR = 616,  // AI业务处理失败。
+    AI_STREAM_ERROR = 617,  // 流式连接建立或写入失败。
+    AI_MODEL_RESPONSE_ERROR = 618,  // 模型未返回完整回复。
+    AI_TABLE_NOT_FOUND = 619,  // 没有可用于分析的数据表。
+    AI_SQL_EXTRACT_ERROR = 620,  // 模型未返回唯一完整的 SQL 语句。
+    AI_SUMMARY_ERROR = 621,  // 模型返回的总结格式错误。
+    AI_EMAIL_HISTORY_ERROR = 622,  // 当前会话没有完整的分析结果。
+    AI_EMAIL_GENERATE_ERROR = 623,  // 邮件主题或正文生成失败。
+    AI_MESSAGE_SAVE_ERROR = 624,  // 聊天消息保存失败。
+    AI_SESSION_BUSY = 625,  // 当前会话正在处理消息，请稍后再试。
+    AI_DEPENDENCY_ERROR = 626,  // 调用依赖服务失败。
     // 网关子服务：700~799，命名格式 GATEWAY_xxx_xxx。
 };
 

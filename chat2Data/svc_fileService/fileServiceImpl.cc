@@ -253,9 +253,8 @@ void FileServiceImpl::HandleFileChatSessionMap(google::protobuf::RpcController* 
     response->set_request_id(request->request_id());
     try {
         //2.协议转换与业务调用，参数规则只由业务入口负责
-        // TODO：AI 子服务校验并建立聊天映射后，业务正常返回才设置成功码。
         _fileBusiness->handleFileChatSessionMap(
-            request->user_id(), request->file_id(), request->chat_session_id());
+            request->user_id(), request->file_id(), request->chat_session_id(), request->request_id());
 
         //3.只有业务正常结束才返回成功
         response->set_error_code(static_cast<int>(chat2Data::ErrorCode::SUCCESS));

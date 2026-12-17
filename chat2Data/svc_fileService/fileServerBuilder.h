@@ -61,7 +61,8 @@ private:
     int _port = 9004;  // RPC 监听端口。
     RegisterCenterConfig _registerConfig;  // 注册和公布地址。
     std::string _etcdAddr;  // 服务发现地址。
-    std::vector<std::string> _watchServices = {"userService", "ExcelParserService", "DataBaseService"};  // 监控服务集合。
+    std::vector<std::string> _watchServices = {"userService", "ExcelParserService",
+                                               "DataBaseService", "AiService"};  // 监控服务集合。
     std::string _userServiceName = "userService";  // 内部接口的身份查询服务。
     std::string _excelServiceName = "ExcelParserService";  // 工作簿解析服务。
     std::string _dbServiceName = "DataBaseService";  // 动态表与连接清理服务。

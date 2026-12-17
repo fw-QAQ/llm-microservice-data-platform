@@ -11,6 +11,7 @@
 #include <bite_scaffold/rpc.h>
 #include <brpc/controller.h>
 
+#include "aiService.pb.h"
 #include "errorHandler.h"
 #include "dbService.pb.h"
 #include "excelParseService.pb.h"
@@ -353,6 +354,31 @@ void FileBusiness::deleteFile(const std::string& userId, const std::string& requ
     //1.先确认归属，清理数据库资源后删除原文件；失败保留元数据供重试
     const FileInfo fileInfo = getOwnedFile(userId, requestedFileId);
     const std::string& fileId = fileInfo._fileId;
+    // 文件清理前逐个调用 AI 服务。没有关联时不依赖 AI 服务，失败时保留文件供用户重试。
+    const std::vector<std::string> sessions = _fileData->getChatSessionIdsByFileId(fileId);
+    for (const std::string& id : sessions) {
+        std::shared_ptr<brpc::Channel> channel = _serviceChannels->getNode("AiService");
+        if (!channel) {
+            throw chat2Data::Chat2DataException(chat2Data::ErrorCode::FILE_DEPENDENCY_NOT_READY);
+        }
+        chat2Data::AiService::AIService_Stub stub(channel.get());
+        chat2Data::AiService::DeleteSessionRequest request;
+        request.set_request_id(requestId);
+        request.set_user_id(userId);
+        request.set_chat_session_id(id);
+        chat2Data::AiService::DeleteSessionResponse response;
+        brpc::Controller controller;
+        controller.set_timeout_ms(_rpcTimeoutMs);
+        controller.set_max_retry(0);
+        stub.DeleteSession(&controller, &request, &response, nullptr);
+        // 并发删除同一个会话时，另一请求已删除的记录无需再次删除。
+        if (controller.Failed() || (response.error_code() != 0
+            && response.error_code() != static_cast<int>(chat2Data::ErrorCode::AI_SESSION_NOT_FOUND))) {
+            ERR("删除文件关联会话失败: fileId={}, chatSessionId={}, code={}", fileId, id, response.error_code());
+            throw chat2Data::Chat2DataException(chat2Data::ErrorCode::FILE_RPC_ERROR);
+        }
+    }
+
     // 数据库清理在原文件和映射删除前完成；失败保留完整定位信息，允许安全重试。
     const std::vector<WorksheetInfo> worksheets = _worksheetData->getWorksheetsByFileId(fileId);
     if (!fileInfo._fdfsFileId.empty() || !worksheets.empty()) {
@@ -492,20 +518,18 @@ chat2Data::fileService::PreviewExcelResult FileBusiness::previewExcel(const std:
 }
 
 void FileBusiness::handleFileChatSessionMap(const std::string& userId, const std::string& fileId,
-                                           const std::string& chatSessionId) {
-    //1.登录 sessionId 与 chatSessionId 不同，不能用用户服务验证聊天会话
-    const FileInfo fileInfo = getOwnedFile(userId, fileId);
+                                            const std::string& chatSessionId, const std::string& requestId) {
+    //1.网关已调用 AI 服务。文件和会话的实际归属在文件行锁内一起检查，不使用旧缓存判断。
+    validateId(userId);
+    validateId(fileId);
     validateId(chatSessionId);
-    if (fileInfo._fileExt != ".xlsx") {
-        throw chat2Data::Chat2DataException(chat2Data::ErrorCode::FILE_INVALID_ARGUMENT);
-    }
-    if (fileInfo._fdfsFileId.empty()) {
-        throw chat2Data::Chat2DataException(chat2Data::ErrorCode::FILE_CONTENT_NOT_UPLOADED);
+    if (!_fileData->updateChatSessionId(fileId, chatSessionId, userId)) {
+        throw chat2Data::Chat2DataException(chat2Data::ErrorCode::FILE_NOT_FOUND);
     }
 
-    //2.TODO：AI 子服务校验聊天会话归属并建立映射，再更新 chatSessionId、失效文件缓存。
-    // 尚未验证的关联不写入 MySQL，也不返回假成功。
-    throw chat2Data::Chat2DataException(chat2Data::ErrorCode::FILE_DEPENDENCY_NOT_READY);
+    //2.只清理文件详情，工作表内容没有变化。删除失败时向网关报告，允许重试相同请求。
+    _fileData->deleteFileCache(fileId);
+    INF("处理 Excel 会话入口完成: requestId={}, fileId={}, chatSessionId={}", requestId, fileId, chatSessionId);
 }
 
 std::string FileBusiness::uploadSQLiteFile(const std::string& userId, const std::string& fileName,

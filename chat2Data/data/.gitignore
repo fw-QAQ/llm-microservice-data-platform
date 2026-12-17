@@ -3,3 +3,4 @@
 /sql/*
 # 外键片段是手写的编译器输入，生成的 .sql 仍由 ODB 重建。
 !/sql/worksheetForeignKey.sql.in
+!/sql/chatSessionForeignKey.sql.in

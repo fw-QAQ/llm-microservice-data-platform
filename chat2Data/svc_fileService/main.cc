@@ -109,7 +109,7 @@ int main(int argc, char* argv[]) {
         fileService::FileServerBuilder builder;
         auto server = builder.setMysqlConfig(mysql).setRedisConfig(redis).setFastDFSConfig(fdfs)
             .setPort(FLAGS_listen_port).setRegisterCenterConfig(registry).setEtcdAddr(FLAGS_etcd_addr)
-            .setWatchServices({FLAGS_user_service, FLAGS_excel_service, FLAGS_db_service})
+            .setWatchServices({FLAGS_user_service, FLAGS_excel_service, FLAGS_db_service, "AiService"})
             .setDatabaseServiceName(FLAGS_db_service)
             .setDependencyServices(FLAGS_user_service, FLAGS_excel_service)
             .setBusinessLimits(FLAGS_max_file_bytes, FLAGS_rpc_timeout_ms).build();

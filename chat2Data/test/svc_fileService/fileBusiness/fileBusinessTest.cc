@@ -9,6 +9,9 @@
 #include <brpc/closure_guard.h>
 #include <brpc/server.h>
 
+#include "chatSessionData.h"
+#include "chatSessionMgr.h"
+#include "utils.h"
 #include "excelParseService.pb.h"
 #include "testSupport.h"
 
@@ -170,6 +173,78 @@ TEST_F(FileBusinessTest, DelayedDeleteRemovesCachesRefilledAfterDatabaseDeletion
     EXPECT_TRUE(_worksheetData->getWorksheetsByFileId(file._fileId).empty());
 }
 
+// 按创建顺序的反向绑定两个会话。丢失一次文件更新后重试，入口仍指向最后绑定的会话。
+TEST_F(FileBusinessTest, ExcelBindingRetryKeepsLatestShortcutAndSeparateCaches) {
+    //1.准备两个会话，文件只登记元数据时不能建立关联。
+    const FileInfo file = makeFile();
+    const std::string& fileId = file._fileId;
+    std::shared_ptr<aiService::ChatSessionData> data =
+        std::make_shared<aiService::ChatSessionData>(_database, _redis);
+    aiService::ChatSessionMgr sessions(data, _fileData);
+    aiService::ChatSessionInfo older;
+    older._chatSessionId = chat2Data::Utils::uuid();
+    older._userId = _userId;
+    older._sessionType = "excel";
+    older._model = "test";
+    sessions.saveChatSession(older);
+    aiService::ChatSessionInfo newer = older;
+    newer._chatSessionId = chat2Data::Utils::uuid();
+    sessions.saveChatSession(newer);
+    expectError([&] { sessions.updateSessionFile(newer, fileId); }, ErrorCode::AI_FILE_MISMATCH);
+    expectError([&] { _business->handleFileChatSessionMap(_userId, fileId, newer._chatSessionId); },
+                ErrorCode::FILE_CONTENT_NOT_UPLOADED);
+
+    //2.模拟已上传的文件，预热两类缓存。只提交主关联时，文件详情及缓存都不应改变。
+    ASSERT_TRUE(_fileData->updateFastDfsFileId(fileId, "uploaded"));
+    _business->getFileInfo(_userId, fileId);
+    ASSERT_TRUE(sessions.getChatSessionById(newer._chatSessionId));
+    ASSERT_TRUE(data->getChatSessionFromCache(newer._chatSessionId));
+    sessions.updateSessionFile(newer, fileId);
+    EXPECT_FALSE(data->getChatSessionFromCache(newer._chatSessionId));
+    EXPECT_EQ(data->getChatSessionById(newer._chatSessionId)->_fileId, fileId);
+    EXPECT_TRUE(_fileData->getFileInfoById(fileId)->_chatSessionId.empty());
+    EXPECT_TRUE(_fileData->getFileInfoFromCache(fileId).has_value());
+
+    //3.模拟第一次未送达文件服务，重试整个绑定后文件入口可用，只有文件缓存被清理。
+    sessions.updateSessionFile(newer, fileId);
+    ASSERT_TRUE(sessions.getChatSessionById(newer._chatSessionId));
+    _business->handleFileChatSessionMap(_userId, fileId, newer._chatSessionId);
+    EXPECT_FALSE(_fileData->getFileInfoFromCache(fileId));
+    EXPECT_TRUE(data->getChatSessionFromCache(newer._chatSessionId).has_value());
+    EXPECT_EQ(_business->getFileInfo(_userId, fileId)._chatSessionId, newer._chatSessionId);
+    expectError([&] { _business->handleFileChatSessionMap("other", fileId, older._chatSessionId); },
+                ErrorCode::FILE_ACCESS_DENIED);
+    expectError([&] { _business->handleFileChatSessionMap(_userId, fileId, older._chatSessionId); },
+                ErrorCode::FILE_INVALID_ARGUMENT);
+
+    //4.较早创建的会话最后完成绑定。两次提交以及旧请求迟到都不能改变这个顺序。
+    sessions.updateSessionFile(older, fileId);
+    // 新绑定提交后，旧请求先到达文件服务，也不能阻塞随后到达的新入口。
+    _business->handleFileChatSessionMap(_userId, fileId, newer._chatSessionId);
+    _business->handleFileChatSessionMap(_userId, fileId, older._chatSessionId);
+    _business->handleFileChatSessionMap(_userId, fileId, older._chatSessionId);
+    sessions.updateSessionFile(newer, fileId);
+    _business->handleFileChatSessionMap(_userId, fileId, newer._chatSessionId);
+    EXPECT_EQ(_business->getFileInfo(_userId, fileId)._chatSessionId, older._chatSessionId);
+    EXPECT_EQ(_fileData->getChatSessionIdsByFileId(fileId).size(), 2U);
+
+    //5.尝试把已绑定的会话换到另一份文件，两边都应拒绝。
+    const FileInfo another = makeFile();
+    ASSERT_TRUE(_fileData->updateFastDfsFileId(another._fileId, "another-upload"));
+    expectError([&] { sessions.updateSessionFile(older, another._fileId); }, ErrorCode::AI_FILE_MISMATCH);
+    expectError([&] { _business->handleFileChatSessionMap(_userId, another._fileId, older._chatSessionId); },
+                ErrorCode::FILE_INVALID_ARGUMENT);
+    EXPECT_TRUE(_fileData->getFileInfoById(another._fileId)->_chatSessionId.empty());
+
+    //6.删除较早绑定的会话保留入口，删除入口指向的会话后清空它。
+    newer._fileId = fileId;
+    older._fileId = fileId;
+    sessions.deleteChatSession(newer);
+    EXPECT_EQ(_fileData->getFileInfoById(fileId)->_chatSessionId, older._chatSessionId);
+    sessions.deleteChatSession(older);
+    EXPECT_TRUE(_fileData->getFileInfoById(fileId)->_chatSessionId.empty());
+}
+
 TEST_F(FileBusinessTest, RealExcelUploadParsesByIdSavesMappingsAndDownloadsExactBinary) {
     startFastDfs();
     startDependencies();
@@ -200,7 +275,7 @@ TEST_F(FileBusinessTest, RealExcelUploadParsesByIdSavesMappingsAndDownloadsExact
     EXPECT_EQ(preview.excel_data().sheets_size(), 2);
     expectError([&] { _business->previewExcel(_userId, id, -1, 50); }, ErrorCode::FILE_INVALID_ARGUMENT);
     expectError([&] { _business->handleFileChatSessionMap(_userId, id, "chat-id"); },
-                ErrorCode::FILE_DEPENDENCY_NOT_READY);
+                ErrorCode::FILE_INVALID_ARGUMENT);
     EXPECT_TRUE(_fileData->getFileInfoById(id)->_chatSessionId.empty());
 
     _business->deleteFile(_userId, id);

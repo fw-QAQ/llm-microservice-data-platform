@@ -18,3 +18,6 @@ foreach(component IN ITEMS fileData worksheetData fileBusiness rpcImpl rpcServer
     set_tests_properties(chat2_data_file_${component}_test PROPERTIES TIMEOUT 90
         WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/${component}")
 endforeach()
+
+# 验证会话写入和文件入口更新之间的提交顺序与缓存失效边界。
+target_link_libraries(chat2_data_file_fileBusiness_test PRIVATE chat2Data::aiBusiness)

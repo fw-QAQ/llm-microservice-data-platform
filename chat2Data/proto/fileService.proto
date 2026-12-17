@@ -176,7 +176,7 @@ message GetFileListResponse {
 
 //////////////////////// 关联文件和聊天会话 ////////////////////////
 // 文件上传成功后关联聊天会话，供用户点击聊天会话列表项时定位对应文件并跳转到智能 Excel 页面。
-// TODO：接入 AI 子服务；当前仅完成文件和参数检查，尚不保存关联。
+// 网关在 AI 服务保存主关联后调用。文件服务只更新 Excel 文件的聊天入口。
 message HandleFileChatSessionMapRequest {
   string request_id = 1;             // 请求ID
   string session_id = 2;             // 会话ID
@@ -270,7 +270,7 @@ service FileService {
   rpc GetFileList(GetFileListRequest) returns (GetFileListResponse);
   // 将对应文件与聊天会话关联的 RPC 接口。
   // 文件上传成功后建立关联，供用户点击聊天会话列表项时定位对应文件并跳转到智能 Excel 页面。
-  // TODO：接入 AI 子服务；当前完成文件和参数检查后返回 FILE_DEPENDENCY_NOT_READY，尚不保存关联。
+  // 校验用户和已提交的会话关联，重复请求保留最近绑定的入口。
   rpc HandleFileChatSessionMap(HandleFileChatSessionMapRequest) returns (HandleFileChatSessionMapResponse);
   // 上传 SQLite 数据库文件的 RPC 接口，保存智能 DB 页面上传的 .db 文件供后续数据库连接使用。
   rpc UploadSQLiteFile(UploadSQLiteFileRequest) returns (UploadSQLiteFileResponse);

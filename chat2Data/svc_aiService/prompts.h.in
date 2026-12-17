@@ -1,0 +1,10 @@
+#pragma once
+
+namespace aiService {
+
+// 从 prompt.md 的三个代码块生成，服务启动时无需寻找模板文件。
+static constexpr char ANALYSIS_PROMPT[] = R"prompt(@ANALYSIS@)prompt";
+static constexpr char SUMMARY_PROMPT[] = R"prompt(@SUMMARY@)prompt";
+static constexpr char EMAIL_PROMPT[] = R"prompt(@EMAIL@)prompt";
+
+}  // namespace aiService

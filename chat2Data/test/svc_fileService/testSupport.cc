@@ -96,7 +96,10 @@ void expectError(const std::function<void()>& operation, chat2Data::ErrorCode co
 void DataTest::SetUpTestSuite() {
     bitelog::log_settings logSettings;
     logSettings.level = spdlog::level::warn;
-    bitelog::bitelog_init(logSettings);
+    // 多个测试夹具共用进程时，重复注册同名日志器会使后续用例启动失败。
+    if (!bitelog::g_logger) {
+        bitelog::bitelog_init(logSettings);
+    }
     if (!std::getenv("CHAT2DATA_MYSQL_PASSWORD") || !std::getenv("CHAT2DATA_REDIS_PASSWORD")) {
         GTEST_SKIP() << "真实后端测试需要 CHAT2DATA_MYSQL_PASSWORD 和 CHAT2DATA_REDIS_PASSWORD";
     }
@@ -114,6 +117,7 @@ void DataTest::SetUpTestSuite() {
     _database = biteodb::DBFactory::mysql(_mysqlConfig);
     applyGeneratedSql(_database, "fileInfoEntity.sql");
     applyGeneratedSql(_database, "worksheetEntity.sql");
+    applyGeneratedSql(_database, "chatSessionEntity.sql");
 
     _redisConfig.host = environment("CHAT2DATA_REDIS_HOST", "dev-redis");
     _redisConfig.port = std::stoi(environment("CHAT2DATA_REDIS_PORT", "6379"));
