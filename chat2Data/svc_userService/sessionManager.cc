@@ -1,3 +1,5 @@
+#include <chrono>
+#include <thread>
 #include <utility>
 
 #include <bite_scaffold/log.h>
@@ -54,16 +56,23 @@ bool SessionManager::isSessionValid(const std::string& sessionId) {
 }
 
 bool SessionManager::deleteSession(const std::string& sessionId) {
+    constexpr int CACHE_DELETE_DELAY_MILLISECONDS = 500;
     std::lock_guard<std::mutex> lock(_mutex);
-    //1.删除数据库中的会话信息
+
+    //1.先删除会话缓存；失败时直接抛出异常，此时数据库尚未修改
+    _sessionData->deleteSessionFromCache(sessionId);
+
+    //2.删除数据库中的会话信息，正常返回表示事务已提交
     const bool deleted = _sessionData->deleteSession(sessionId);
-    //2.删除缓存中的会话信息
+
+    //3.休眠 500 毫秒，等待其他实例在删除期间发起的旧数据回填；保持本实例的互斥锁直到流程结束
+    std::this_thread::sleep_for(std::chrono::milliseconds(CACHE_DELETE_DELAY_MILLISECONDS));
+
+    //4.再次删除缓存，清理其他实例可能回填的旧会话；数据库记录已不存在时也执行此步骤
     try {
-        // del 返回 0 只表示缓存已经不存在，不是删除失败；连接或命令错误才进入 catch。
-        // DB 中已经没有记录时，仍清理可能残留的缓存，保证重复退出可以修复缓存。
         _sessionData->deleteSessionFromCache(sessionId);
     } catch (const chat2Data::Chat2DataException&) {
-        ERR("{}", "会话已从数据库删除，但缓存删除失败");
+        ERR("会话已从数据库删除，但延迟删除缓存失败: sessionId={}", sessionId);
         throw chat2Data::Chat2DataException(chat2Data::ErrorCode::USER_CACHE_INVALIDATION_ERROR);
     }
     INF("{}", "登录会话删除完成");

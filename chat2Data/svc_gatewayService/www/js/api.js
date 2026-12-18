@@ -357,8 +357,8 @@ window.ModelAPI = {
             data.dbConnectionInfo = JSON.stringify(dbConnectionInfo);
         }
         
-        console.log('[ModelAPI.createSession] 请求URL:', url);
-        console.log('[ModelAPI.createSession] 请求Body:', data);
+        // dbConnectionInfo 是包含密码的 JSON 字符串，日志只记录请求 ID 和场景。
+        console.log('[ModelAPI.createSession]', data.requestId, data.sessionType);
         
         return await apiRequest(url, {
             method: 'POST',

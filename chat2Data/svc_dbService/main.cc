@@ -16,7 +16,7 @@
 // listen_port 决定本机监听哪个端口，service_addr 决定其他服务通过哪个地址访问它。
 DEFINE_int32(listen_port, 9005, "数据库 RPC 监听端口");
 DEFINE_string(service_name, "DataBaseService", "数据库子服务注册名称");
-DEFINE_string(service_addr, "172.18.0.2:9005", "向其他服务公布的 host:port 地址");
+DEFINE_string(service_addr, "172.18.0.6:9005", "向其他服务公布的 host:port 地址");
 DEFINE_string(etcd_addr, "http://dev-etcd:2379", "服务注册与发现地址");
 DEFINE_string(user_service, "userService", "内部身份查询使用的用户服务名");
 DEFINE_string(file_service, "FileService", "文件 ID 查询服务名");

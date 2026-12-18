@@ -17,12 +17,14 @@
 #include <brpc/controller.h>
 #include <gflags/gflags.h>
 
+#include "notifyRpcTestServer.h"
 #include "sessionData.h"
 #include "testSupport.h"
 #include "userData.h"
 #include "userServerBuilder.h"
 #include "userService.pb.h"
 #include "utils.h"
+#include "verifyCodeData.h"
 
 namespace userService::test {
 namespace {
@@ -136,46 +138,6 @@ TEST_F(UserServerConfigTest, DelegatesRedisValidationToFactoryWhenBuilding) {
     }
 }
 
-TEST_F(UserServerConfigTest, RejectsIncompleteSettingsAndInvalidPortsOrServiceNamesAtBuild) {
-    UserServerBuilder incomplete;
-    EXPECT_THROW(incomplete.build(), std::invalid_argument);
-    for (int port : {-1, 0, 65536}) {
-        auto builder = configuredBuilder();
-        EXPECT_EQ(&builder.setPort(port), &builder);
-        EXPECT_THROW(builder.build(), std::invalid_argument);
-    }
-    auto noEtcd = configuredBuilder();
-    EXPECT_EQ(&noEtcd.setEtcdAddr(""), &noEtcd);
-    EXPECT_THROW(noEtcd.build(), std::invalid_argument);
-    for (const auto& names : std::vector<std::vector<std::string>>{
-        {}, {""}, {"notify/service"}, {"notify service"}, {"notify", "notify"}}) {
-        auto builder = configuredBuilder();
-        EXPECT_EQ(&builder.setWatchServices(names), &builder);
-        EXPECT_THROW(builder.build(), std::invalid_argument);
-    }
-    RegisterCenterConfig config;
-    config._etcdAddr = "http://127.0.0.1:2379";
-    config._serviceName = "userService";
-    config._serviceAddr = "127.0.0.1:9001";
-    for (const auto& address : {"", ":9001", "host", "host:", "host:0", "host:-1", "host:+9001",
-                               "host:65536", "host:9x", "host:99999999999999999999", "http://host:9001"}) {
-        auto builder = configuredBuilder();
-        auto invalid = config;
-        invalid._serviceAddr = address;
-        EXPECT_EQ(&builder.setRegisterCenterConfig(invalid), &builder);
-        EXPECT_THROW(builder.build(), std::invalid_argument);
-    }
-    auto badName = configuredBuilder();
-    config._serviceName = "/invalid";
-    badName.setRegisterCenterConfig(config);
-    EXPECT_THROW(badName.build(), std::invalid_argument);
-    auto noRegistry = configuredBuilder();
-    config._serviceName = "userService";
-    config._etcdAddr.clear();
-    noRegistry.setRegisterCenterConfig(config);
-    EXPECT_THROW(noRegistry.build(), std::invalid_argument);
-}
-
 class UserServerTest : public DataTest {
 protected:
     void SetUp() override {
@@ -201,7 +163,7 @@ protected:
         UserServerBuilder builder;
         builder.setMysqlConfig(_mysqlSettings).setRedisConfig(_redisSettings)
             .setPort(port).setRegisterCenterConfig(registration).setEtcdAddr(_etcdAddr)
-            .setWatchServices({_notifyName});
+            .setWatchServices({_notifyName}).setNotifyServiceName(_notifyName);
         return builder;
     }
 
@@ -228,8 +190,6 @@ protected:
 };
 
 TEST_F(UserServerTest, PortConflictDoesNotRegisterAndBuilderCanRetry) {
-    UserServerBuilder incomplete;
-    EXPECT_THROW(incomplete.build(), std::invalid_argument);
     PortReservation reserved;
     auto builder = std::make_unique<UserServerBuilder>(configuredBuilder(reserved.port()));
     EXPECT_THROW(builder->build(), std::runtime_error);
@@ -318,8 +278,39 @@ TEST_F(UserServerTest, BuildsListeningRpcAndKeepsRegistrationWhileBuilderIsAlive
     const auto notifyKey = "/" + _notifyName + "/node";
     const auto notifyLease = _client->leasegrant(10);
     ASSERT_TRUE(notifyLease.is_ok());
-    ASSERT_TRUE(_client->put(notifyKey, "127.0.0.1:9009", notifyLease.value().lease()).is_ok());
-    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    auto notify = NotifyRpcTestServer::instance();
+    notify->reset();
+    const auto notifyAddress = notify->channels(_notifyName)->getNodeAddr(_notifyName);
+    ASSERT_TRUE(notifyAddress);
+    ASSERT_TRUE(_client->put(notifyKey, *notifyAddress, notifyLease.value().lease()).is_ok());
+
+    // 发现自定义名称的通知节点后，通过用户 RPC 获取验证码并确认内部通知调用和 Redis 一致。
+    rpc::GetCodeRequest codeRequest;
+    codeRequest.set_request_id("server-code");
+    codeRequest.set_email(user._email);
+    rpc::GetCodeResponse codeResponse;
+    const auto deadline = std::chrono::steady_clock::now() + TEST_DEADLINE;
+    do {
+        controller.Reset();
+        stub.GetCode(&controller, &codeRequest, &codeResponse, nullptr);
+        ASSERT_FALSE(controller.Failed()) << controller.ErrorText();
+        if (codeResponse.error_code() == 0) {
+            break;
+        }
+        ASSERT_EQ(codeResponse.error_code(), static_cast<int>(chat2Data::ErrorCode::USER_BUSINESS_ERROR));
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    } while (std::chrono::steady_clock::now() < deadline);
+    ASSERT_EQ(codeResponse.error_code(), 0);
+    EXPECT_EQ(codeResponse.request_id(), "server-code");
+    const auto codeId = codeResponse.result().code_id();
+    _keys.push_back("verifyCode:" + codeId);
+    const auto code = VerifyCodeData(_redis).getVerifyCodeById(codeId);
+    ASSERT_TRUE(code);
+    const auto requests = notify->requests();
+    ASSERT_EQ(requests.size(), 1U);
+    EXPECT_EQ(requests[0].request_id(), codeId);
+    EXPECT_EQ(requests[0].email(), code->_email);
+    EXPECT_EQ(requests[0].code(), code->_code);
     EXPECT_TRUE(_client->rm(notifyKey).is_ok());
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
     // 跨过脚手架初始 3 秒 TTL，确认构建器持有的 Provider 持续续租。

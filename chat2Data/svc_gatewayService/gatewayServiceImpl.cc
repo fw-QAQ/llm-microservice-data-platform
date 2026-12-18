@@ -4,6 +4,7 @@
 #include <climits>
 #include <cstring>
 #include <initializer_list>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -16,6 +17,7 @@
 #include <brpc/controller.h>
 #include <httplib.h>
 
+#include "aiService.pb.h"
 #include "dbService.pb.h"
 #include "errorHandler.h"
 #include "fileService.pb.h"
@@ -35,6 +37,11 @@ static constexpr int DEFAULT_PAGE_NUMBER = 1;
 static constexpr int DEFAULT_PAGE_SIZE = 50;
 namespace userRpc = chat2Data::userService;
 namespace fileRpc = chat2Data::fileService;
+namespace aiRpc = chat2Data::AiService;
+static constexpr int AI_RPC_TIMEOUT_MS = 30000;
+static constexpr int AI_CONNECT_SECONDS = 10;
+static constexpr int AI_READ_SECONDS = 300;
+static constexpr int AI_WRITE_SECONDS = 30;
 namespace dbRpc = chat2Data::DatabaseService;
 static constexpr int DB_RPC_TIMEOUT_MS = 30000;
 
@@ -137,12 +144,20 @@ bool checkRpcResponse(const brpc::Controller& controller, const RpcResponse& rpc
     return true;
 }
 
-
-void rejectUnimplemented(const httplib::Request& request, httplib::Response& response) {
-    // 当前未接入后端的路由统一返回 HTTP 501；只记录方法和路径，不把未执行的业务伪装为成功。
-    WRN("网关业务接口尚未实现: {} {}", request.method, request.path);
-    response.status = httplib::StatusCode::NotImplemented_501;
-    response.set_content("接口尚未实现", "text/plain; charset=utf-8");
+/** @brief 流建立后按请求 ID 记录失败，向客户端发送单行错误事件并结束分块，写入失败返回 false。 */
+bool sendStreamError(httplib::DataSink& sink, const std::string& requestId, const std::string& message) {
+    ERR("网关 AI 消息流异常: requestId={}", requestId);
+    // 封装库对对象默认缩进换行。只编码错误字符串，确保引号和换行不破坏 SSE 事件边界。
+    std::string quoted;
+    if (!bitejson::serialize(Json::Value(message), &quoted)) {
+        return false;
+    }
+    const std::string event = "data: {\"error\":" + quoted + "}\n\n";
+    if (!sink.write(event.data(), event.size())) {
+        return false;
+    }
+    sink.done();
+    return true;
 }
 
 }  // namespace
@@ -151,11 +166,12 @@ void rejectUnimplemented(const httplib::Request& request, httplib::Response& res
 GatewayServiceImpl::GatewayServiceImpl(std::shared_ptr<biterpc::SvcChannels> serviceChannels,
                                        std::shared_ptr<bitesvc::SvcWatcher> serviceWatcher,
                                        const std::string& userServiceName, const std::string& fileServiceName,
-                                       const std::string& dbServiceName)
+                                       const std::string& dbServiceName, const std::string& aiServiceName)
     : _serviceChannels(std::move(serviceChannels)),
       _serviceWatcher(std::move(serviceWatcher)),
       _userServiceName(userServiceName),
       _fileServiceName(fileServiceName),
+      _aiServiceName(aiServiceName),
       _dbServiceName(dbServiceName),
       _exePath("/www") {
     //1.检查共享组件的前置条件，组件引用必须覆盖路由回调的整个生存期
@@ -176,6 +192,9 @@ GatewayServiceImpl::GatewayServiceImpl(std::shared_ptr<biterpc::SvcChannels> ser
         throw std::invalid_argument("文件服务名称不能为空或包含路径分隔符");
     }
 
+    if (_aiServiceName.empty() || _aiServiceName.find('/') != std::string::npos) {
+        throw std::invalid_argument("AI 服务名称不能为空或包含路径分隔符");
+    }
     if (_dbServiceName.empty() || _dbServiceName.find('/') != std::string::npos) {
         throw std::invalid_argument("数据库服务名称不能为空或包含路径分隔符");
     }
@@ -326,19 +345,19 @@ void GatewayServiceImpl::bindRoutes(httplib::Server& server) {
 
     // AI 服务接口（6 个）。
     server.Post("/api/ai/models", [this](const httplib::Request& request, httplib::Response& response) {
-        getModelList(request, response);
+        handleGetModels(request, response);
     });
     server.Post("/api/ai/session/create", [this](const httplib::Request& request, httplib::Response& response) {
-        createChatSession(request, response);
+        handleCreateChatSession(request, response);
     });
     server.Post("/api/ai/chatSessionLists", [this](const httplib::Request& request, httplib::Response& response) {
-        getChatSessionList(request, response);
+        handleGetChatSessionLists(request, response);
     });
     server.Post("/api/ai/history", [this](const httplib::Request& request, httplib::Response& response) {
-        getHistory(request, response);
+        handleGetHistory(request, response);
     });
     server.Post("/api/ai/delete", [this](const httplib::Request& request, httplib::Response& response) {
-        deleteChatSession(request, response);
+        handleDeleteChatSession(request, response);
     });
     server.Post("/api/ai/sendStreamMessage", [this](const httplib::Request& request, httplib::Response& response) {
         sendStreamMessage(request, response);
@@ -1384,7 +1403,7 @@ void GatewayServiceImpl::mapFileToChat(const httplib::Request& request, httplib:
     if (!authenticateSession(requestId, sessionId, userId, response)) {
         return;
     }
-    auto channel = _serviceChannels->getNode(_fileServiceName);
+    const std::shared_ptr<brpc::Channel> channel = _serviceChannels->getNode(_fileServiceName);
     if (!channel) {
         ERR("网关没有可用的文件服务节点: requestId={}, service={}", requestId, _fileServiceName);
         sendErrorResponse(response, requestId, SERVICE_UNAVAILABLE, "文件服务不可用",
@@ -1392,30 +1411,80 @@ void GatewayServiceImpl::mapFileToChat(const httplib::Request& request, httplib:
         return;
     }
 
-    //3.调用独立关联接口，后端未接入 AI 时如实返回业务错误
-    fileRpc::FileService_Stub stub(channel.get());
-    fileRpc::HandleFileChatSessionMapRequest rpcRequest;
-    rpcRequest.set_request_id(requestId);
-    rpcRequest.set_session_id(sessionId);
-    rpcRequest.set_user_id(userId);
-    rpcRequest.set_file_id(requestJson["fileId"].asString());
-    rpcRequest.set_chat_session_id(requestJson["chatSessionId"].asString());
-    fileRpc::HandleFileChatSessionMapResponse rpcResponse;
-    brpc::Controller controller;
-    controller.set_timeout_ms(FILE_RPC_TIMEOUT_MS);
-    controller.set_max_retry(0);
-    stub.HandleFileChatSessionMap(&controller, &rpcRequest, &rpcResponse, nullptr);
-    if (!checkRpcResponse(controller, rpcResponse, requestId, "HandleFileChatSessionMap", response, "文件服务")) {
+    //3.用鉴权得到的用户 ID 查文件。普通详情接口也支持仅登记了元数据的文件，
+    // 所以是否已经上传还需在绑定事务内根据文件行确认，不能仅凭文件大小推断。
+    const std::string fileId = requestJson["fileId"].asString();
+    const std::string chatSessionId = requestJson["chatSessionId"].asString();
+    fileRpc::FileService_Stub fileStub(channel.get());
+    fileRpc::GetFileInfoRequest infoRequest;
+    infoRequest.set_request_id(requestId);
+    infoRequest.set_session_id(sessionId);
+    infoRequest.set_user_id(userId);
+    infoRequest.set_file_id(fileId);
+    fileRpc::GetFileInfoResponse infoResponse;
+    brpc::Controller infoController;
+    infoController.set_timeout_ms(FILE_RPC_TIMEOUT_MS);
+    infoController.set_max_retry(0);
+    fileStub.GetFileInfo(&infoController, &infoRequest, &infoResponse, nullptr);
+    if (!checkRpcResponse(infoController, infoResponse, requestId, "GetFileInfo", response, "文件服务")) {
+        return;
+    }
+    const fileRpc::FileDetail& file = infoResponse.result();
+    if (file.file_id() != fileId || (file.file_ext() != ".xlsx" && file.file_ext() != ".db")) {
+        sendErrorResponse(response, requestId, INTERNAL_ERROR, "文件服务返回的文件信息无效",
+                          httplib::StatusCode::InternalServerError_500);
         return;
     }
 
-    //4.转换公共响应字段
+    //4.先提交历史会话恢复和文件删除都依赖的 fileId。AI 拒绝或超时时不写文件表。
+    const std::shared_ptr<brpc::Channel> aiChannel = _serviceChannels->getNode(_aiServiceName);
+    if (!aiChannel) {
+        sendErrorResponse(response, requestId, SERVICE_UNAVAILABLE, "AI 服务不可用",
+                          httplib::StatusCode::ServiceUnavailable_503);
+        return;
+    }
+    aiRpc::AIService_Stub aiStub(aiChannel.get());
+    aiRpc::UpdateSessionFileRequest bindRequest;
+    bindRequest.set_request_id(requestId);
+    bindRequest.set_user_id(userId);
+    bindRequest.set_file_id(fileId);
+    bindRequest.set_chat_session_id(chatSessionId);
+    aiRpc::UpdateSessionFileResponse bindResponse;
+    brpc::Controller bindController;
+    bindController.set_timeout_ms(AI_RPC_TIMEOUT_MS);
+    bindController.set_max_retry(0);
+    aiStub.UpdateSessionFile(&bindController, &bindRequest, &bindResponse, nullptr);
+    if (!checkRpcResponse(bindController, bindResponse, requestId, "UpdateSessionFile", response, "AI 服务")) {
+        return;
+    }
+
+    //5.只有 Excel 需要从文件列表跳转到最近关联的会话。最后一步失败时保留主关联，允许原请求重试。
+    if (file.file_ext() == ".xlsx") {
+        fileRpc::HandleFileChatSessionMapRequest mapRequest;
+        mapRequest.set_request_id(requestId);
+        mapRequest.set_session_id(sessionId);
+        mapRequest.set_user_id(userId);
+        mapRequest.set_file_id(fileId);
+        mapRequest.set_chat_session_id(chatSessionId);
+        fileRpc::HandleFileChatSessionMapResponse mapResponse;
+        brpc::Controller mapController;
+        mapController.set_timeout_ms(FILE_RPC_TIMEOUT_MS);
+        mapController.set_max_retry(0);
+        fileStub.HandleFileChatSessionMap(&mapController, &mapRequest, &mapResponse, nullptr);
+        if (!checkRpcResponse(mapController, mapResponse, requestId, "HandleFileChatSessionMap", response, "文件服务")) {
+            WRN("会话关联已保存，文件入口更新未确认: requestId={}, fileId={}, chatSessionId={}",
+                requestId, fileId, chatSessionId);
+            return;
+        }
+    }
+
+    //6.所有必要步骤都完成才向前端返回成功。
     Json::Value responseJson(Json::objectValue);
     responseJson["requestId"] = requestId;
-    responseJson["errorCode"] = rpcResponse.error_code();
+    responseJson["errorCode"] = static_cast<int>(chat2Data::ErrorCode::SUCCESS);
     responseJson["errorMsg"] = "";
     if (sendJsonResponse(response, responseJson)) {
-        INF("网关文件接口完成: requestId={}, method=HandleFileChatSessionMap", requestId);
+        INF("网关文件关联完成: requestId={}, fileId={}, chatSessionId={}", requestId, fileId, chatSessionId);
     }
 }
 
@@ -1904,28 +1973,429 @@ void GatewayServiceImpl::getConnectionStatus(const httplib::Request& request, ht
     }
 }
 
-void GatewayServiceImpl::getModelList(const httplib::Request& request, httplib::Response& response) const {
-    rejectUnimplemented(request, response);
+std::shared_ptr<brpc::Channel> GatewayServiceImpl::getAIChannel(const std::string& requestId,
+    const std::string& sessionId, std::string& userId, httplib::Response& response) const {
+    //1.先向用户服务确认登录身份，失败时沿用鉴权接口写入的错误响应。
+    if (!authenticateSession(requestId, sessionId, userId, response)) {
+        return nullptr;
+    }
+
+    //2.从服务发现维护的节点中选取当前可用的信道。
+    const std::shared_ptr<brpc::Channel> channel = _serviceChannels->getNode(_aiServiceName);
+    if (!channel) {
+        ERR("网关没有可用的 AI 服务节点: requestId={}, service={}", requestId, _aiServiceName);
+        sendErrorResponse(response, requestId, SERVICE_UNAVAILABLE, "AI 服务不可用",
+                          httplib::StatusCode::ServiceUnavailable_503);
+    }
+    return channel;
 }
 
-void GatewayServiceImpl::createChatSession(const httplib::Request& request, httplib::Response& response) const {
-    rejectUnimplemented(request, response);
+void GatewayServiceImpl::handleGetModels(const httplib::Request& request, httplib::Response& response) const {
+    //1.校验登录态，模型列表无需传递用户 ID。
+    Json::Value requestJson;
+    if (!parseJsonRequest(request, response, {"sessionId"}, requestJson)) {
+        return;
+    }
+    const std::string requestId = requestJson["requestId"].asString();
+    std::string userId;
+    const std::shared_ptr<brpc::Channel> channel = getAIChannel(
+        requestId, requestJson["sessionId"].asString(), userId, response);
+    if (!channel) {
+        return;
+    }
+
+    //2.查询已初始化的模型，未通过鉴权的请求不会到达 AI 服务。
+    aiRpc::AIService_Stub stub(channel.get());
+    aiRpc::GetModelsRequest rpcRequest;
+    rpcRequest.set_request_id(requestId);
+    aiRpc::GetModelsResponse rpcResponse;
+    brpc::Controller controller;
+    controller.set_timeout_ms(AI_RPC_TIMEOUT_MS);
+    controller.set_max_retry(0);
+    stub.GetModels(&controller, &rpcRequest, &rpcResponse, nullptr);
+    if (!checkRpcResponse(controller, rpcResponse, requestId, "GetModels", response, "AI 服务")) {
+        return;
+    }
+
+    //3.将 SDK 模型名称和描述交给前端，空列表仍返回数组。
+    Json::Value responseJson(Json::objectValue);
+    responseJson["requestId"] = requestId;
+    responseJson["errorCode"] = rpcResponse.error_code();
+    responseJson["errorMsg"] = "";
+    Json::Value models(Json::arrayValue);
+    for (const aiRpc::ModelInfo& model : rpcResponse.result().models()) {
+        Json::Value item(Json::objectValue);
+        item["modelName"] = model.name();
+        item["modelDesc"] = model.desc();
+        models.append(std::move(item));
+    }
+    responseJson["result"]["modelList"] = std::move(models);
+    if (sendJsonResponse(response, responseJson)) {
+        INF("网关 AI 接口完成: requestId={}, method=GetModels", requestId);
+    }
 }
 
-void GatewayServiceImpl::getChatSessionList(const httplib::Request& request, httplib::Response& response) const {
-    rejectUnimplemented(request, response);
+void GatewayServiceImpl::handleCreateChatSession(const httplib::Request& request, httplib::Response& response) const {
+    //1.读取模型与场景。兼容只提交模型名称的 Excel 请求，连接信息保持原始 JSON 字符串。
+    Json::Value requestJson;
+    if (!parseJsonRequest(request, response, {"sessionId", "modelName"}, requestJson)) {
+        return;
+    }
+    const std::string requestId = requestJson["requestId"].asString();
+    for (const char* field : {"sessionType", "dbConnectionInfo", "title"}) {
+        if (requestJson.isMember(field) && !requestJson[field].isString()) {
+            sendErrorResponse(response, requestId, INVALID_REQUEST, std::string(field) + " 必须是字符串",
+                              httplib::StatusCode::BadRequest_400);
+            return;
+        }
+    }
+    std::string userId;
+    const std::shared_ptr<brpc::Channel> channel = getAIChannel(
+        requestId, requestJson["sessionId"].asString(), userId, response);
+    if (!channel) {
+        return;
+    }
+
+    //2.用鉴权结果创建会话，关闭自动重试，避免超时后重复创建。
+    aiRpc::AIService_Stub stub(channel.get());
+    aiRpc::CreateChatSessionRequest rpcRequest;
+    rpcRequest.set_request_id(requestId);
+    rpcRequest.set_user_id(userId);
+    // 标题由首条用户消息确定，创建协议没有 title 字段。
+    rpcRequest.set_model(requestJson["modelName"].asString());
+    rpcRequest.set_session_type(requestJson.get("sessionType", "excel").asString());
+    rpcRequest.set_db_connection_info(requestJson.get("dbConnectionInfo", "").asString());
+    aiRpc::CreateChatSessionResponse rpcResponse;
+    brpc::Controller controller;
+    controller.set_timeout_ms(AI_RPC_TIMEOUT_MS);
+    controller.set_max_retry(0);
+    stub.CreateSession(&controller, &rpcRequest, &rpcResponse, nullptr);
+    if (!checkRpcResponse(controller, rpcResponse, requestId, "CreateSession", response, "AI 服务")) {
+        return;
+    }
+
+    //3.取出嵌套的会话结果。缺少聊天 ID 时前端无法绑定文件，不能返回成功。
+    const aiRpc::CreateChatSessionData& session = rpcResponse.result().session();
+    if (session.chat_session_id().empty() || session.model().empty()) {
+        ERR("AI 服务创建响应缺少会话或模型: requestId={}", requestId);
+        sendErrorResponse(response, requestId, INTERNAL_ERROR, "AI 服务响应无效",
+                          httplib::StatusCode::InternalServerError_500);
+        return;
+    }
+    Json::Value responseJson(Json::objectValue);
+    responseJson["requestId"] = requestId;
+    responseJson["errorCode"] = rpcResponse.error_code();
+    responseJson["errorMsg"] = "";
+    responseJson["result"]["chatSessionId"] = session.chat_session_id();
+    responseJson["result"]["modelName"] = session.model();
+    if (sendJsonResponse(response, responseJson)) {
+        INF("网关 AI 接口完成: requestId={}, method=CreateSession", requestId);
+    }
 }
 
-void GatewayServiceImpl::getHistory(const httplib::Request& request, httplib::Response& response) const {
-    rejectUnimplemented(request, response);
+void GatewayServiceImpl::handleGetChatSessionLists(const httplib::Request& request, httplib::Response& response) const {
+    //1.只用登录会话确定列表归属，忽略客户端自行填写的 userId。
+    Json::Value requestJson;
+    if (!parseJsonRequest(request, response, {"sessionId"}, requestJson)) {
+        return;
+    }
+    const std::string requestId = requestJson["requestId"].asString();
+    std::string userId;
+    const std::shared_ptr<brpc::Channel> channel = getAIChannel(
+        requestId, requestJson["sessionId"].asString(), userId, response);
+    if (!channel) {
+        return;
+    }
+
+    //2.按用户 ID 查询全部会话，无需客户端传入聊天会话 ID。
+    aiRpc::AIService_Stub stub(channel.get());
+    aiRpc::GetSessionsRequest rpcRequest;
+    rpcRequest.set_request_id(requestId);
+    rpcRequest.set_user_id(userId);
+    aiRpc::GetSessionsResponse rpcResponse;
+    brpc::Controller controller;
+    controller.set_timeout_ms(AI_RPC_TIMEOUT_MS);
+    controller.set_max_retry(0);
+    stub.GetSessions(&controller, &rpcRequest, &rpcResponse, nullptr);
+    if (!checkRpcResponse(controller, rpcResponse, requestId, "GetSessions", response, "AI 服务")) {
+        return;
+    }
+
+    //3.按服务端的活跃时间顺序返回摘要。连接信息可能含密码，仅在查看本人历史时返回。
+    Json::Value responseJson(Json::objectValue);
+    responseJson["requestId"] = requestId;
+    responseJson["errorCode"] = rpcResponse.error_code();
+    responseJson["errorMsg"] = "";
+    Json::Value sessions(Json::arrayValue);
+    for (const aiRpc::SessionInfo& session : rpcResponse.result().sessioninfo()) {
+        Json::Value item(Json::objectValue);
+        item["chatSessionId"] = session.id();
+        item["modelName"] = session.model();
+        item["title"] = session.title();
+        item["createdAt"] = static_cast<Json::Int64>(session.created_at());
+        item["updatedAt"] = static_cast<Json::Int64>(session.updated_at());
+        item["messageCount"] = session.message_count();
+        item["firstUserMessageContent"] = session.first_user_message_content();
+        item["sessionType"] = session.session_type();
+        sessions.append(std::move(item));
+    }
+    responseJson["result"]["chatSessionLists"] = std::move(sessions);
+    if (sendJsonResponse(response, responseJson)) {
+        INF("网关 AI 接口完成: requestId={}, method=GetSessions", requestId);
+    }
 }
 
-void GatewayServiceImpl::deleteChatSession(const httplib::Request& request, httplib::Response& response) const {
-    rejectUnimplemented(request, response);
+void GatewayServiceImpl::handleGetHistory(const httplib::Request& request, httplib::Response& response) const {
+    //1.登录会话用于鉴权，聊天会话用于定位历史记录。
+    Json::Value requestJson;
+    if (!parseJsonRequest(request, response, {"sessionId", "chatSessionId"}, requestJson)) {
+        return;
+    }
+    const std::string requestId = requestJson["requestId"].asString();
+    std::string userId;
+    const std::shared_ptr<brpc::Channel> channel = getAIChannel(
+        requestId, requestJson["sessionId"].asString(), userId, response);
+    if (!channel) {
+        return;
+    }
+
+    //2.由 AI 服务核对聊天会话归属后读取 SDK 消息。
+    aiRpc::AIService_Stub stub(channel.get());
+    aiRpc::GetSessionHistoryRequest rpcRequest;
+    rpcRequest.set_request_id(requestId);
+    rpcRequest.set_user_id(userId);
+    rpcRequest.set_chat_session_id(requestJson["chatSessionId"].asString());
+    aiRpc::GetSessionHistoryResponse rpcResponse;
+    brpc::Controller controller;
+    controller.set_timeout_ms(AI_RPC_TIMEOUT_MS);
+    controller.set_max_retry(0);
+    stub.GetSessionHistory(&controller, &rpcRequest, &rpcResponse, nullptr);
+    if (!checkRpcResponse(controller, rpcResponse, requestId, "GetSessionHistory", response, "AI 服务")) {
+        return;
+    }
+
+    //3.保留消息顺序和秒级时间戳，附上恢复 Excel 预览或数据库连接所需的信息。
+    const aiRpc::GetSessionHistoryResult& history = rpcResponse.result();
+    if (history.session_type().empty()) {
+        ERR("AI 服务历史响应缺少会话类型: requestId={}", requestId);
+        sendErrorResponse(response, requestId, INTERNAL_ERROR, "AI 服务响应无效",
+                          httplib::StatusCode::InternalServerError_500);
+        return;
+    }
+    Json::Value responseJson(Json::objectValue);
+    responseJson["requestId"] = requestId;
+    responseJson["errorCode"] = rpcResponse.error_code();
+    responseJson["errorMsg"] = "";
+    Json::Value messages(Json::arrayValue);
+    for (const aiRpc::HistoryMessage& message : history.messages()) {
+        Json::Value item(Json::objectValue);
+        item["id"] = message.id();
+        item["role"] = message.role();
+        item["content"] = message.content();
+        item["timestamp"] = static_cast<Json::Int64>(message.timestamp());
+        messages.append(std::move(item));
+    }
+    Json::Value& result = responseJson["result"];
+    result["messageList"] = std::move(messages);
+    result["sessionType"] = history.session_type();
+    if (!history.file_id().empty()) {
+        result["fileId"] = history.file_id();
+    }
+    if (history.session_type() == "database") {
+        result["dbConnectionInfo"] = history.db_connection_info();
+    }
+    // 禁止中间缓存保存消息和重连凭据。
+    response.set_header("Cache-Control", "no-store");
+    if (sendJsonResponse(response, responseJson)) {
+        INF("网关 AI 接口完成: requestId={}, method=GetSessionHistory", requestId);
+    }
+}
+
+void GatewayServiceImpl::handleDeleteChatSession(const httplib::Request& request, httplib::Response& response) const {
+    //1.读取要删除的聊天会话 ID，登录会话本身保持有效。
+    Json::Value requestJson;
+    if (!parseJsonRequest(request, response, {"sessionId", "chatSessionId"}, requestJson)) {
+        return;
+    }
+    const std::string requestId = requestJson["requestId"].asString();
+    std::string userId;
+    const std::shared_ptr<brpc::Channel> channel = getAIChannel(
+        requestId, requestJson["sessionId"].asString(), userId, response);
+    if (!channel) {
+        return;
+    }
+
+    //2.由 AI 服务核对归属并清理消息，超时后不自动重试删除。
+    aiRpc::AIService_Stub stub(channel.get());
+    aiRpc::DeleteSessionRequest rpcRequest;
+    rpcRequest.set_request_id(requestId);
+    rpcRequest.set_user_id(userId);
+    rpcRequest.set_chat_session_id(requestJson["chatSessionId"].asString());
+    aiRpc::DeleteSessionResponse rpcResponse;
+    brpc::Controller controller;
+    controller.set_timeout_ms(AI_RPC_TIMEOUT_MS);
+    controller.set_max_retry(0);
+    stub.DeleteSession(&controller, &rpcRequest, &rpcResponse, nullptr);
+    if (!checkRpcResponse(controller, rpcResponse, requestId, "DeleteSession", response, "AI 服务")) {
+        return;
+    }
+
+    //3.删除成功只返回公共字段。
+    Json::Value responseJson(Json::objectValue);
+    responseJson["requestId"] = requestId;
+    responseJson["errorCode"] = rpcResponse.error_code();
+    responseJson["errorMsg"] = "";
+    if (sendJsonResponse(response, responseJson)) {
+        INF("网关 AI 接口完成: requestId={}, method=DeleteSession", requestId);
+    }
 }
 
 void GatewayServiceImpl::sendStreamMessage(const httplib::Request& request, httplib::Response& response) const {
-    rejectUnimplemented(request, response);
+    //1.只检查网页请求的字段类型。聊天会话归属、文件绑定和消息内容交给 AI 服务核对。
+    Json::Value input;
+    if (!parseJsonRequest(request, response, {"sessionId", "chatSessionId", "chatType", "message"}, input)) {
+        return;
+    }
+    const std::string requestId = input["requestId"].asString();
+    for (const char* field : {"fileId", "dbConnectId", "tableName"}) {
+        if (input.isMember(field) && !input[field].isString()) {
+            sendErrorResponse(response, requestId, INVALID_REQUEST, std::string(field) + " 必须是字符串",
+                              httplib::StatusCode::BadRequest_400);
+            return;
+        }
+    }
+    // dbType 按协议枚举传递，兼容网页使用的 MySQL、SQLite 名称。
+    aiRpc::DataType type = aiRpc::EXCEL;
+    if (input.isMember("dbType")) {
+        const Json::Value& value = input["dbType"];
+        if (value.isInt() && aiRpc::DataType_IsValid(value.asInt())) {
+            type = static_cast<aiRpc::DataType>(value.asInt());
+        } else if (value == "MySQL" || value == "MYSQL" || value == "mysql") {
+            type = aiRpc::MYSQL;
+        } else if (value == "SQLite" || value == "SQLITE" || value == "sqlite") {
+            type = aiRpc::SQLITE;
+        } else if (value != "EXCEL" && value != "excel") {
+            sendErrorResponse(response, requestId, INVALID_REQUEST, "dbType 无效", httplib::StatusCode::BadRequest_400);
+            return;
+        }
+    }
+
+    //2.用户身份只取自登录会话。旧版网页只传 databaseName，不能根据库名猜测数据库类型。
+    const std::string sessionId = input["sessionId"].asString();
+    std::string userId;
+    if (input["chatType"] == "database" && !input.isMember("dbType")) {
+        const std::shared_ptr<brpc::Channel> channel = getAIChannel(requestId, sessionId, userId, response);
+        if (!channel) {
+            return;
+        }
+        // 只有 SQLite 数据库会话绑定文件。历史消息和重连密码不进入发送请求。
+        aiRpc::AIService_Stub stub(channel.get());
+        aiRpc::GetSessionHistoryRequest query;
+        query.set_request_id(requestId);
+        query.set_user_id(userId);
+        query.set_chat_session_id(input["chatSessionId"].asString());
+        aiRpc::GetSessionHistoryResponse history;
+        brpc::Controller controller;
+        controller.set_timeout_ms(AI_RPC_TIMEOUT_MS);
+        controller.set_max_retry(0);
+        stub.GetSessionHistory(&controller, &query, &history, nullptr);
+        if (!checkRpcResponse(controller, history, requestId, "GetSessionHistory", response, "AI 服务")) {
+            return;
+        }
+        type = history.result().file_id().empty() ? aiRpc::MYSQL : aiRpc::SQLITE;
+    } else if (!authenticateSession(requestId, sessionId, userId, response)) {
+        return;
+    }
+
+    //3.鉴权完成后开启 SSE。回调在路由方法返回后执行，按值保留所需数据和服务发现对象。
+    response.status = httplib::StatusCode::OK_200;
+    response.set_header("Cache-Control", "no-cache");
+    response.set_header("X-Accel-Buffering", "no");
+    httplib::ContentProviderWithoutLength handleAiChat =
+        [channels = _serviceChannels, service = _aiServiceName, input = std::move(input), requestId, userId, type]
+        (std::size_t, httplib::DataSink& sink) {
+        //4.按 SendMessageRequest 的字段组织 JSON，避免把客户端伪造的 userId 或额外配置转发给 AI。
+        Json::Value message(Json::objectValue);
+        message["request_id"] = requestId;
+        message["session_id"] = input["sessionId"];
+        message["user_id"] = userId;
+        message["chat_session_id"] = input["chatSessionId"];
+        message["chat_type"] = input["chatType"];
+        message["message"] = input["message"];
+        message["file_id"] = input.get("fileId", "");
+        message["db_type"] = static_cast<int>(type);
+        message["db_connect_id"] = input.get("dbConnectId", "");
+        message["table_name"] = input.get("tableName", "");
+        httplib::Request upstream;
+        upstream.method = "POST";
+        upstream.path = "/chat2Data.AiService.AIService/SendMessage";
+        upstream.set_header("Content-Type", "application/json");
+        upstream.set_header("Accept", "text/event-stream");
+        upstream.set_header("Accept-Encoding", "identity");
+        if (!bitejson::serialize(message, &upstream.body)) {
+            return sendStreamError(sink, requestId, "消息请求序列化失败");
+        }
+
+        //5.只向一个在线节点发送一次。重发可能导致 SQL 或邮件被重复执行。
+        const std::optional<std::string> address = channels->getNodeAddr(service);
+        if (!address) {
+            return sendStreamError(sink, requestId, "AI 服务不可用");
+        }
+        httplib::Client client(*address);
+        client.set_connection_timeout(AI_CONNECT_SECONDS, 0);
+        client.set_read_timeout(AI_READ_SECONDS, 0);
+        client.set_write_timeout(AI_WRITE_SECONDS, 0);
+        client.set_compress(false);
+        client.set_tcp_nodelay(true);
+
+        //6.brpc 的业务拒绝也可能返回 HTTP 200，按响应类型区分 SSE 和普通错误 JSON。
+        bool streaming = false;  // 只有收到成功的 SSE 响应头才允许直接转发正文。
+        bool writable = true;  // 浏览器断开后终止上游读取，不再尝试写入错误事件。
+        std::string errorBody;
+        upstream.response_handler = [&](const httplib::Response& headers) {
+            const std::string contentType = headers.get_header_value("Content-Type");
+            streaming = headers.status == httplib::StatusCode::OK_200
+                && contentType.find("text/event-stream") == 0;
+            return streaming || contentType.find("application/json") == 0;
+        };
+        upstream.content_receiver = [&](const char* data, std::size_t size, std::size_t, std::size_t) {
+            if (!streaming) {
+                errorBody.append(data, size);
+                return true;
+            }
+            // 一个网络块可以包含半个或多个事件。按字节转发，保留换行、空格及上游唯一的结束标记。
+            writable = sink.write(data, size);
+            return writable;
+        };
+
+        //7.网关已经发出响应头，后续失败只能通过 SSE 通知前端。
+        const httplib::Result result = client.send(upstream);
+        if (!writable) {
+            WRN("客户端停止接收 AI 消息: requestId={}", requestId);
+            return false;
+        }
+        if (!result) {
+            ERR("网关转发 AI 消息失败: requestId={}, reason={}", requestId, httplib::to_string(result.error()));
+            // 收到半条事件时连接也可能中断。先补空行，让客户端能单独识别后面的错误事件。
+            if (streaming && !sink.write("\n\n", 2)) {
+                return false;
+            }
+            return sendStreamError(sink, requestId, "AI 服务连接失败或响应中断");
+        }
+        if (!streaming) {
+            Json::Value error;
+            std::string reason;
+            if (bitejson::unserialize(errorBody, &error, &reason) && error.isObject()
+                && error["error_msg"].isString() && !error["error_msg"].asString().empty()) {
+                return sendStreamError(sink, requestId, error["error_msg"].asString());
+            }
+            return sendStreamError(sink, requestId, "AI 服务响应无效");
+        }
+        sink.done();
+        INF("网关 AI 消息转发结束: requestId={}", requestId);
+        return true;
+    };
+    response.set_chunked_content_provider("text/event-stream", std::move(handleAiChat));
 }
 
 }  // namespace GatewayService

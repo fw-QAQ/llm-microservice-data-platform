@@ -2,16 +2,24 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cstdlib>
+#include <mutex>
 #include <future>
 #include <set>
 #include <stdexcept>
 #include <thread>
 #include <vector>
 
+#include <bite_scaffold/rpc.h>
 #include <bite_scaffold/util.h>
+#include <brpc/closure_guard.h>
+#include <brpc/server.h>
+#include <gflags/gflags.h>
 #include <odb/database.hxx>
 #include <odb/transaction.hxx>
 
+#include "dbService.pb.h"
+#include "notifyRpcTestServer.h"
 #include "sessionData.h"
 #include "sessionEntity-odb.hxx"
 #include "sessionManager.h"
@@ -26,15 +34,55 @@ namespace {
 
 using chat2Data::ErrorCode;
 
+// 模拟数据库清理响应，验证用户退出时的请求归属与失败重试顺序。
+class LogoutDatabaseService : public chat2Data::DatabaseService::DatabaseService {
+public:
+    /** @brief 设置后续清理结果；操作与请求记录共用互斥锁。 */
+    void setResult(ErrorCode code) {
+        std::lock_guard<std::mutex> lock(_mutex);
+        _code = code;
+    }
+    /** @brief 返回已收到的用户 ID 副本，用于验证重复退出没有再次发送清理请求。 */
+    std::vector<std::string> users() {
+        std::lock_guard<std::mutex> lock(_mutex);
+        return _users;
+    }
+    /** @brief 记录用户清理请求，按测试设置返回错误码并完成回调，不访问实际数据库服务。 */
+    void DeleteUserAllConn(google::protobuf::RpcController*,
+        const chat2Data::DatabaseService::DeleteUserAllConnRequest* request,
+        chat2Data::DatabaseService::DeleteUserAllConnResponse* response,
+        google::protobuf::Closure* done) override {
+        brpc::ClosureGuard guard(done);
+        std::lock_guard<std::mutex> lock(_mutex);
+        _users.push_back(request->user_id());
+        response->set_request_id(request->request_id());
+        response->set_error_code(static_cast<int>(_code));
+    }
+private:
+    std::mutex _mutex;  // 保护响应设置和收到的请求。
+    ErrorCode _code = ErrorCode::SUCCESS;  // 本次要模拟的后端结果。
+    std::vector<std::string> _users;  // 按顺序记录用户 ID。
+};
+
 class UserBusinessTest : public DataTest {
 protected:
+    /** @brief 缺少认证配置时明确跳过；配置存在后的连接或初始化故障继续报告失败。 */
     void SetUp() override {
+        if (!std::getenv("CHAT2DATA_MYSQL_PASSWORD") || !std::getenv("CHAT2DATA_REDIS_PASSWORD")) {
+            GTEST_SKIP() << "用户业务集成需要 CHAT2DATA_MYSQL_PASSWORD 和 CHAT2DATA_REDIS_PASSWORD";
+        }
+#if defined(__SANITIZE_ADDRESS__)
+        gflags::SetCommandLineOptionWithMode("usercode_in_pthread", "true", gflags::SET_FLAGS_DEFAULT);
+#endif
         DataTest::SetUp();
         _users = std::make_shared<UserData>(_database, _redis);
         _sessions = std::make_shared<SessionData>(_database, _redis);
         _manager = std::make_shared<SessionManager>(_sessions, _users);
         _verifyCodes = std::make_shared<VerifyCodeData>(_redis);
-        _business = std::make_unique<UserBusiness>(_manager, _users, _verifyCodes);
+        _notifyRpc = NotifyRpcTestServer::instance();
+        _notifyRpc->reset();
+        _channels = _notifyRpc->channels();
+        _business = std::make_unique<UserBusiness>(_manager, _users, _verifyCodes, _channels);
     }
     UserInfo registerUser(const std::string& password = "correct-password") {
         auto user = makeUser();
@@ -68,10 +116,41 @@ protected:
     std::shared_ptr<UserData> _users;  // 用于观察 DB 和 Redis 的真实用户数据层。
     std::shared_ptr<SessionData> _sessions;  // 用于观察会话持久化结果。
     std::shared_ptr<SessionManager> _manager;  // 业务对象共用的会话管理器。
-    std::unique_ptr<UserBusiness> _business;  // 待测用户业务对象；RPC 依赖当前为空。
+    std::shared_ptr<NotifyRpcTestServer> _notifyRpc;  // 本机通知服务，只记录请求，不实际发信。
+    std::shared_ptr<biterpc::SvcChannels> _channels;  // 指向本机通知服务的信道管理器。
+    std::unique_ptr<UserBusiness> _business;  // 待测用户业务对象，使用真实 Redis 和本机通知 RPC。
 };
 
 // 验证核心依赖不可为空；不使用验证码时，对应依赖仍可不传入。
+/** @brief 数据库清理失败时保留登录会话，成功重试才删除；重复退出不会再次清理。 */
+TEST_F(UserBusinessTest, LogoutWaitsForDatabaseCleanupAndKeepsSessionOnFailure) {
+    //1.准备真实用户会话和本机数据库清理 RPC，显式启用退出清理依赖
+    const UserInfo user = registerUser();
+    const std::string sessionId = login(user._nickname);
+    std::unique_ptr<LogoutDatabaseService> service = std::make_unique<LogoutDatabaseService>();
+    LogoutDatabaseService* borrowed = service.get();
+    const std::shared_ptr<brpc::Server> server = biterpc::RpcServerFactory::create(0, service.release());
+    ASSERT_TRUE(server);
+    const std::shared_ptr<LogoutDatabaseService> recorder(server, borrowed);
+    _channels->setWatch("DataBaseService");
+    _channels->addNode("DataBaseService", "127.0.0.1:" + std::to_string(server->listen_address().port));
+    UserBusiness business(_manager, _users, _verifyCodes, _channels, "NotifyService", "DataBaseService");
+    //2.清理失败仍能通过原登录会话定位用户，允许下一次退出继续清理
+    recorder->setResult(ErrorCode::DB_CLEANUP_ERROR);
+    expectError([&] { business.logout(sessionId); }, ErrorCode::DB_CLEANUP_ERROR);
+    EXPECT_EQ(_manager->getUserId(sessionId), user._userId);
+    //3.清理成功后删除会话，重复退出不重复发送数据库请求
+    recorder->setResult(ErrorCode::SUCCESS);
+    business.logout(sessionId);
+    business.logout(sessionId);
+    const std::vector<std::string> users = recorder->users();
+    ASSERT_EQ(users.size(), 2U);
+    EXPECT_EQ(users[0], user._userId);
+    EXPECT_EQ(users[1], user._userId);
+    server->Stop(0);
+    server->Join();
+}
+
 TEST_F(UserBusinessTest, RequiresOnlyCurrentBusinessDependencies) {
     expectError([&] { UserBusiness business(nullptr, _users); }, ErrorCode::USER_INVALID_ARGUMENT);
     expectError([&] { UserBusiness business(_manager, nullptr); }, ErrorCode::USER_INVALID_ARGUMENT);
@@ -441,6 +520,11 @@ TEST_F(UserBusinessTest, GeneratesSixDigitCodeAndStoresCompleteRecord) {
     EXPECT_LE(code->_createdAt, after);
     EXPECT_GT(_redis->ttl("verifyCode:" + codeId), 290);
     EXPECT_LE(_redis->ttl("verifyCode:" + codeId), 300);
+    const auto requests = _notifyRpc->requests();
+    ASSERT_EQ(requests.size(), 1U);
+    EXPECT_EQ(requests[0].request_id(), codeId);
+    EXPECT_EQ(requests[0].email(), code->_email);
+    EXPECT_EQ(requests[0].code(), code->_code);
 }
 
 // 验证生成前拒绝非法邮箱，以及未注入验证码数据层的调用。
@@ -450,6 +534,53 @@ TEST_F(UserBusinessTest, CodeGenerationRejectsInvalidEmailAndMissingDependency) 
     }
     UserBusiness missing(_manager, _users);
     expectError([&] { missing.getVerifyCode("user@test.invalid"); }, ErrorCode::USER_INVALID_ARGUMENT);
+    UserBusiness missingChannels(_manager, _users, _verifyCodes);
+    expectError([&] { missingChannels.getVerifyCode("user@test.invalid"); }, ErrorCode::USER_INVALID_ARGUMENT);
+    EXPECT_TRUE(_notifyRpc->requests().empty());
+}
+
+TEST_F(UserBusinessTest, CodeGenerationRejectsUnavailableNotifyNodes) {
+    auto channels = std::make_shared<biterpc::SvcChannels>();
+    channels->setWatch("NotifyService");
+    UserBusiness business(_manager, _users, _verifyCodes, channels);
+    expectError([&] { business.getVerifyCode("user@test.invalid"); }, ErrorCode::USER_BUSINESS_ERROR);
+    EXPECT_TRUE(_notifyRpc->requests().empty());
+}
+
+TEST_F(UserBusinessTest, CodeGenerationUsesConfiguredNotifyServiceName) {
+    const std::string serviceName = "customNotifyService";
+    UserBusiness business(_manager, _users, _verifyCodes, _notifyRpc->channels(serviceName), serviceName);
+    const auto codeId = business.getVerifyCode(makeCode()._email);
+    _keys.push_back("verifyCode:" + codeId);
+    const auto requests = _notifyRpc->requests();
+    ASSERT_EQ(requests.size(), 1U);
+    EXPECT_EQ(requests[0].request_id(), codeId);
+}
+
+TEST_F(UserBusinessTest, CodeGenerationPropagatesNotifyRejectionAndKeepsCachedRecord) {
+    for (const auto error : {ErrorCode::NOTIFY_WORKER_STOPPED, ErrorCode::NOTIFY_QUEUE_FULL}) {
+        _notifyRpc->reset();
+        _notifyRpc->setResponse(error);
+        expectError([&] { _business->getVerifyCode("user@test.invalid"); }, error);
+        const auto requests = _notifyRpc->requests();
+        ASSERT_EQ(requests.size(), 1U);
+        const auto& codeId = requests[0].request_id();
+        _keys.push_back("verifyCode:" + codeId);
+        const auto code = _verifyCodes->getVerifyCodeById(codeId);
+        ASSERT_TRUE(code);
+        EXPECT_EQ(code->_code, requests[0].code());
+        EXPECT_GT(_redis->ttl("verifyCode:" + codeId), 290);
+    }
+}
+
+TEST_F(UserBusinessTest, CodeGenerationReportsRpcFailureWithoutRetrying) {
+    _notifyRpc->setResponse(ErrorCode::SUCCESS, true);
+    expectError([&] { _business->getVerifyCode("user@test.invalid"); }, ErrorCode::USER_BUSINESS_ERROR);
+    const auto requests = _notifyRpc->requests();
+    ASSERT_EQ(requests.size(), 1U);
+    const auto& codeId = requests[0].request_id();
+    _keys.push_back("verifyCode:" + codeId);
+    EXPECT_TRUE(_verifyCodes->getVerifyCodeById(codeId));
 }
 
 // 验证生成和保存验证码可以独立于 MySQL 工作，不要求在生成阶段查询用户表。
@@ -457,7 +588,7 @@ TEST_F(UserBusinessTest, CodeGenerationWorksWithoutMysql) {
     UserBusiness business(
         _manager,
         std::make_shared<UserData>(biteodb::DBFactory::mysql(badMysqlSettings()), _redis),
-        _verifyCodes);
+        _verifyCodes, _channels);
     const auto email = makeCode()._email;
     const auto codeId = business.getVerifyCode(email);
     _keys.push_back("verifyCode:" + codeId);
@@ -470,8 +601,9 @@ TEST_F(UserBusinessTest, CodeGenerationReportsRedisFailure) {
     UserBusiness business(
         _manager,
         _users,
-        std::make_shared<VerifyCodeData>(biteredis::RedisFactory::create(badRedisSettings())));
+        std::make_shared<VerifyCodeData>(biteredis::RedisFactory::create(badRedisSettings())), _channels);
     expectError([&] { business.getVerifyCode("user@test.invalid"); }, ErrorCode::USER_REDIS_ERROR);
+    EXPECT_TRUE(_notifyRpc->requests().empty());
 }
 
 // 验证同一邮箱多次获取时每条记录都有独立 ID，已生成记录不会被覆盖。

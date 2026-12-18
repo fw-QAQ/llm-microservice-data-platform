@@ -277,6 +277,76 @@ function formatTime(timestamp) {
     }
 }
 
+// Excel 和数据库表共用分页栏，点击时仍由各自的加载函数请求数据，成功后再更新页码。
+function renderPreviewPagination(id, current, total, rows, loadPage) {
+    const container = document.getElementById(id);
+    if (!container) return;
+
+    container.innerHTML = `
+        <span class="pagination-total"></span>
+        <div class="pagination-pages">
+            <button type="button" class="pagination-prev" aria-label="上一页" title="上一页"></button>
+            <span class="pagination-numbers"></span>
+            <span class="pagination-compact"></span>
+            <button type="button" class="pagination-next" aria-label="下一页" title="下一页"></button>
+        </div>
+        <form class="pagination-jump">
+            <input type="number" min="1" required inputmode="numeric" aria-label="跳转页码">
+            <button type="submit">跳转</button>
+        </form>`;
+    container.querySelector('.pagination-total').textContent = `共 ${Number(rows).toLocaleString('zh-CN')} 行`;
+    const prev = container.querySelector('.pagination-prev');
+    const next = container.querySelector('.pagination-next');
+    prev.disabled = current <= 1;
+    next.disabled = current >= total;
+    prev.onclick = () => loadPage(current - 1);
+    next.onclick = () => loadPage(current + 1);
+    container.querySelector('.pagination-compact').textContent = `${current} / ${total}`;
+
+    // 页数较多时最多占七个位置，首尾页常驻，中间只展开当前页附近的页码。
+    const numbers = container.querySelector('.pagination-numbers');
+    let pages;
+    if (total <= 7) {
+        pages = Array.from({ length: total }, (_, i) => i + 1);
+    } else if (current <= 4) {
+        pages = [1, 2, 3, 4, 5, '…', total];
+    } else if (current >= total - 3) {
+        pages = [1, '…', total - 4, total - 3, total - 2, total - 1, total];
+    } else {
+        pages = [1, '…', current - 1, current, current + 1, '…', total];
+    }
+    for (const page of pages) {
+        if (page === '…') {
+            const gap = document.createElement('span');
+            gap.textContent = '…';
+            gap.setAttribute('aria-hidden', 'true');
+            numbers.appendChild(gap);
+            continue;
+        }
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.textContent = page;
+        button.setAttribute('aria-label', `第 ${page} 页`);
+        if (page === current) {
+            button.setAttribute('aria-current', 'page');
+        } else {
+            button.onclick = () => loadPage(page);
+        }
+        numbers.appendChild(button);
+    }
+
+    // 原生表单同时支持回车和按钮跳转，浏览器按当前表的页数限制输入范围。
+    const form = container.querySelector('form');
+    const input = form.querySelector('input');
+    input.max = total;
+    input.value = current;
+    form.hidden = total <= 1;
+    form.onsubmit = event => {
+        event.preventDefault();
+        if (input.valueAsNumber !== current) loadPage(input.valueAsNumber);
+    };
+}
+
 // 防抖函数
 function debounce(func, wait) {
     let timeout;

@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+    <title>Chat2Excel</title>
+    <defs>
+        <linearGradient id="brand" x1="0" y1="0" x2="1" y2="1">
+            <stop stop-color="#667eea"/>
+            <stop offset="1" stop-color="#764ba2"/>
+        </linearGradient>
+    </defs>
+    <rect x="2" y="2" width="60" height="60" rx="15" fill="url(#brand)"/>
+    <path d="M18 14h28a5 5 0 0 1 5 5v23a5 5 0 0 1-5 5H31l-10 7v-7h-3a5 5 0 0 1-5-5V19a5 5 0 0 1 5-5Z"
+          fill="#fff"/>
+    <rect x="21" y="22" width="22" height="17" rx="2" fill="#ede9fe"/>
+    <path d="M21 28h22M21 34h22M29 22v17" fill="none" stroke="#7560c0" stroke-width="2.5"/>
+    <rect x="21" y="22" width="22" height="17" rx="2" fill="none" stroke="#7560c0" stroke-width="2.5"/>
+</svg>

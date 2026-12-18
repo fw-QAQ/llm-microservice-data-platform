@@ -19,7 +19,7 @@ DEFINE_int32(mail_queue_capacity, 1024, "等待发送的邮件任务容量，必
 
 DEFINE_int32(notify_port, 9002, "通知 RPC 监听端口");
 DEFINE_string(notify_service, "NotifyService", "通知子服务注册名称，调用方须使用相同名称");
-DEFINE_string(notify_addr, "172.18.0.2:9002", "向内部调用方公布的 host:port 地址");
+DEFINE_string(notify_addr, "172.18.0.6:9002", "向内部调用方公布的 host:port 地址");
 DEFINE_string(registry_addr, "http://dev-etcd:2379", "Etcd 服务注册地址");
 
 DEFINE_bool(log_async, false, "是否使用异步日志");

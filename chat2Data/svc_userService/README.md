@@ -19,7 +19,7 @@
 
 `UserBusiness` 构造时注入所有依赖。会话管理器和用户数据层不能为空；
 验证码数据层在调用获取验证码、验证码登录时必须提供；仅使用其他业务时可以不传。
-RPC 信道管理器仍是预留依赖，当前可不传入。
+获取验证码时还必须注入通知 RPC 信道管理器；通知服务名通过构造函数传入，默认 `NotifyService`。
 
 ## 封装约定与协议依据
 
@@ -43,7 +43,7 @@ RPC 信道管理器仍是预留依赖，当前可不传入。
 | `PasswdLogin` | 昵称优先、邮箱回退，校验密码后创建会话并置为在线 | `result.session_id` |
 | `VcodeLogin` | 校验并一次性消费验证码，创建会话并置为在线 | `result.session_id` |
 | `SessionLogin` | 使用已有会话找到用户并恢复在线，更新 MySQL 后删除旧缓存 | 无新会话字段，不创建新会话 |
-| `GetCode` | 六位数字码、UUID 和 Redis 五分钟记录，邮件调用保留 TODO | `result.code_id` |
+| `GetCode` | 六位数字码、UUID 和 Redis 五分钟记录，调用通知服务接收验证码邮件任务 | `result.code_id` |
 | `Logout` | 删除指定会话，依据剩余设备会话更新状态并删除旧缓存 | 无额外结果字段 |
 | `GetUserInfo` | 使用 `session_id` 与可选目标 `user_id` 获取本人公开信息 | `result.user_info` 仅含 `user_id`、`nickname`、`email` |
 | `IsSessionValid` | `UserBusiness::isSessionValid` 复用会话管理器的有效性与归属查询 | `is_valid`、`user_id` |
@@ -52,12 +52,17 @@ RPC 信道管理器仍是预留依赖，当前可不传入。
 
 ## 验证码流程与 RPC 边界
 
-`getVerifyCode(email)` 完成图示的四步：
+`getVerifyCode(email)` 按以下顺序执行：
 
-1. 调用脚手架的 `biteutil::Random::code(6)` 生成六位纯数字字符串，保留前导零。
-2. 用 `chat2Data::Utils::uuid()` 创建验证码记录 ID。
+1. 校验邮箱和依赖，通过 `SvcChannels::getNode()` 获取配置的通知服务信道；无节点时报告业务失败。
+2. 用 `chat2Data::Utils::uuid()` 创建记录 ID，调用 `biteutil::Random::code(6)` 生成保留前导零的数字码。
 3. 绑定目标邮箱和 Unix 秒级创建时间，调用 `VerifyCodeData` 写入 Redis，五分钟过期。
-4. 保存成功后返回 `codeId`。此阶段只校验邮箱格式，生成过程不依赖 MySQL 查询。
+4. 调用 `NotifyService.SendVerifyCode`，邮箱与数字码直接使用缓存记录的值，`request_id` 使用记录 ID。
+5. 通知服务确认接收任务后返回 `codeId`。生成过程不依赖 MySQL 查询，也不等待后台 SMTP 投递。
+
+通知 RPC 的单次超时为 2 秒，禁用自动重试以免重复发信。传输失败报告 `USER_BUSINESS_ERROR`，
+通知服务的业务错误保留原错误码；失败响应不返回 `codeId`，已写入的验证码记录仍按原有五分钟 TTL 过期。
+`--notify_service` 同时用于监控服务名和业务调用，默认值与通知服务的 `NotifyService` 一致。
 
 `verifyCodeLogin(email, verifyCode, codeId)` 校验邮箱绑定、六位数字正文及五分钟有效期，
 查询已注册用户，再调用数据层的 `deleteVerifyCode()`，通过 Redis++ 的 `del()` 原子删除缓存。
@@ -74,9 +79,8 @@ RPC 信道管理器仍是预留依赖，当前可不传入。
 各次并发调用没有共享随机引擎状态。原无参 `Random::code()` 继续返回 32 位十六进制服务实例标识。
 重载已分别合并到业务仓库的脚手架源码及当前构建实际使用的脚手架源码，并重新构建安装。
 
-`getVerifyCode()` 已在保存验证码成功后、返回 `codeId` 前标注调用邮件子服务发送验证码的 TODO。
-邮件投递和通知 RPC 仍待接入。原业务层测试通过直接调用业务方法、
-查询真实 Redis 记录验证生成和登录逻辑，没有发送真实验证码邮件。
+验证码测试使用本机通知 RPC 接收器，并对照真实 Redis 记录检查邮箱、数字码和关联 ID；
+覆盖正常接收、通知节点缺失、队列拒绝、传输失败和并发生成，不连接真实 SMTP 邮箱。
 
 ## 注释约定
 
@@ -89,7 +93,7 @@ RPC 信道管理器仍是预留依赖，当前可不传入。
 现有代码维护与后续开发均需同步补全相关说明，包括参数边界、分支原因、异常语义、缓存/事务/并发及不常用接口约定。
 此前注释补齐阶段对用户业务、会话管理、三类数据访问、公共错误/UUID 工具及网关关键流程补充说明，未改动逻辑。
 该阶段已比较 16 个修改后的 C++ 源/头文件与对应备份，非注释代码 token 完全一致；
-用户编写的 `findSession()` 及邮件发送 TODO 均原样保留；仅该次纯注释修改没有重跑业务测试。
+用户编写的 `findSession()` 原样保留；仅该次纯注释修改没有重跑业务测试。
 核对命令为 `python3 build/verifyCommentsOnly.py`，结果位于 `build/commentsCompletionVerification.json`。
 
 ## 缓存与失败语义
@@ -196,8 +200,9 @@ Redis 操作失败和 JSON 解析失败仍上报原有错误码。
 
 构建器分别提供 `setMysqlConfig`、`setRedisConfig`、`setPort`、`setRegisterCenterConfig`、
 `setEtcdAddr` 和 `setWatchServices`。setter 只保存配置。
-`build()` 检查本服务的监听、注册和发现配置；MySQL、Redis 配置分别交给脚手架工厂检查，
-`main` 和 Builder 不再复制这些条件。对外地址端口使用普通循环逐位解析。
+`build()` 直接使用管理者提供的监听端口、注册和发现地址以及监控服务名，不在构建器中校验这些配置。
+MySQL、Redis 配置分别交给脚手架工厂处理，`main` 和 Builder 不再复制其检查条件。
+`RegisterCenterConfig` 原样传给 `SvcProvider`，对外端口也不再解析。
 私有的 `UserServer` 构造函数只接收 Builder 已构建成功的组件，不再重复检查监听状态。
 `build()` 在主线程完成服务发现与注册后返回已监听的服务器。
 服务发现复用 `SvcWatcher`、`SvcChannels`，回调持有信道管理器，不捕获构建器的 `this`。
@@ -229,7 +234,7 @@ shared_ptr 保证创建方的局部引用释放后，句柄仍存活到最后一
 
 MySQL、Redis 客户端沿用现有数据层的延迟连接行为；服务器启动成功表示 RPC、注册和发现已就绪，
 不表示数据库认证、表结构和缓存连接均已验证。实际后端故障仍按原有业务错误码返回。
-通知服务仅完成发现和信道维护，原有验证码邮件发送 TODO 保持原有待接入状态。
+通知服务的发现信道已用于验证码邮件调用；用户服务返回成功表示缓存写入且通知任务已接收。
 
 ### 构建与启动
 
@@ -261,15 +266,16 @@ cmake --build build/userServiceStandalone --target user_service -j 2
 
 ```bash
 ./build/svc_userService/userService \
-    --mysql_host=192.168.88.128 --mysql_port=3306 --mysql_user=root --mysql_database=chat2Data \
-    --redis_host=192.168.88.128 --redis_port=6379 --redis_db=0 \
+    --mysql_host=dev-mysql --mysql_port=3306 --mysql_user=root --mysql_database=chat2Data \
+    --redis_host=dev-redis --redis_port=6379 --redis_db=0 \
     --fromenv=mysql_password,redis_password \
-    --user_port=9001 --user_service=userService --user_addr=127.0.0.1:9001 \
+    --user_port=9001 --user_service=userService --user_addr=172.18.0.6:9001 \
     --registry_addr=http://dev-etcd:2379 --etcd_addr=http://dev-etcd:2379 \
-    --notify_service=notifyService --log_level=2
+    --notify_service=NotifyService --log_level=2
 ```
 
-`user_addr` 是向调用方公布的可达地址，部署到其他容器或主机时应改为实际地址；
+`user_addr` 默认向 Etcd 公布当前容器的 `172.18.0.6:9001`，供网关内部调用；
+容器重建后地址变化或部署到其他容器、主机时，应通过 `--user_addr` 设置实际可达地址。
 `user_service` 应与网关的用户服务名称一致。注册中心与发现地址分别由 `registry_addr`、`etcd_addr` 设置。
 其他配置包括 `mysql_charset`，以及 `log_async`、`log_level`、`log_format`、`log_path`。
 按当前 main 的精简配置，两种连接池容量和 Redis ACL 用户使用脚手架配置结构体的默认值。
@@ -294,7 +300,8 @@ ctest --test-dir build -R '^chat2_data_user_server_test$' --output-on-failure
 
 ASan 构建的服务器集成测试使用 brpc 的 `usercode_in_pthread` 模式执行业务代码，
 保留 ASan/UBSan 检查；当前依赖组合在默认 bthread 模式的异常路径上出现过 ASan 栈报告。
-普通构建的主程序继续使用框架默认模式，Debug 主程序可通过 `--usercode_in_pthread=true` 使用同一测试模式。
+实际主程序在启用 ASan 时默认使用 `usercode_in_pthread=true`，与测试保持一致；
+内存检测保持启用，未启用 ASan 的构建继续使用框架默认模式。
 
 6 个用例覆盖配置错误、端口冲突及重试、构建器持有续租期间的真实 RPC 流程、
 超过初始 TTL 后的续租、析构清理和多实例租约隔离。
@@ -346,3 +353,10 @@ SIGTERM 使用 brpc 自带的 `graceful_quit_on_sigterm` 开关，主程序不�
 
 完整项目构建通过，相关 7 个测试程序共 118 个用例通过，沿用 ASan/UBSan 检查。
 验证记录位于 `build/verifyCodeDeletionVerification.json`，构建与测试日志见同目录 `verifyCodeDeletion*.log`。
+
+## 数据库连接退出清理
+
+正式 main 配置 DataBaseService 发现和调用。UserBusiness::logout 在登录会话仍有效时，
+调用 DeleteUserAllConn 清理该用户数据库连接、SQLite 下载文件及 Excel 副本，再删除会话并同步在线状态。
+清理失败继续抛出项目异常并保留会话，允许重试；不引入多端连接分组。
+独立构造 UserBusiness 或 UserServerBuilder 时数据库服务名可以为空，正式 main 显式注入。

@@ -49,7 +49,9 @@ ParseExcelRequest 保留 `worksheets = 3`，不传文件内容。
 - 日期支持年在前或月在前的 `-`、`/`、`.` 格式及可选时分秒，校验实际日历和时间范围。
 - 返回单元格类型是 `Empty/Integer/Float/Boolean/String`，与列推断类型相互独立。
   文本原样返回，整数使用 int64，浮点数保留 double 往返精度，原生布尔值输出 `0/1`。
-- 保留矩形数据范围内的空行、空列；公式读取文件内缓存，不计算公式；原生数值日期保留 Excel 序列值。
+- 以有值或公式的单元格确定末行和最右列，忽略尾部纯格式区域，保留矩形数据范围内的空行、空列。
+  公式读取文件内缓存，不计算公式。原生数值日期保留 Excel 序列值。
+- 内部 `ParseExcel` 响应由 brpc 使用 Snappy 压缩。排查超限错误见[Excel 上传返回 212](../svc_fileService/README.md#excel-上传返回-212)。
 - 空工作表列表表示解析全部 worksheet；非空列表按请求顺序返回，任一工作表不存在则整次请求失败。
 
 ## 构建与运行
@@ -63,7 +65,7 @@ cmake --build build/excelRelease --target excel_parser_service --parallel 2
 ```
 
 正式程序由本目录的 `main.cc` 构建，默认监听 `9003`，注册名称为 `ExcelParserService`，
-公布地址为 `172.18.0.2:9003`，注册中心为 `http://dev-etcd:2379`。
+公布地址为 `172.18.0.6:9003`，注册中心为 `http://dev-etcd:2379`。
 注册中心须提前可用；脚手架当前的服务注册接口会等待 Etcd 连接。
 可通过 `--listen_port`、`--service_name`、`--service_addr`、`--etcd_addr` 覆盖配置，
 日志参数沿用 `--log_async`、`--log_level`、`--log_format`、`--log_path`。

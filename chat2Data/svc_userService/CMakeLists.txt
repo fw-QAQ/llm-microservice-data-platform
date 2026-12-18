@@ -21,11 +21,12 @@ endif()
 
 add_library(chat2_data_user_business STATIC sessionManager.cc userBusiness.cc)
 add_library(chat2Data::userBusiness ALIAS chat2_data_user_business)
+add_dependencies(chat2_data_user_business chat2_data_proto_codegen)
 target_compile_features(chat2_data_user_business PUBLIC cxx_std_17)
 set_target_properties(chat2_data_user_business PROPERTIES CXX_EXTENSIONS OFF)
 target_include_directories(chat2_data_user_business PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_include_directories(chat2_data_user_business PRIVATE "${CRYPT_INCLUDE_DIR}")
-target_link_libraries(chat2_data_user_business PUBLIC chat2Data::data PRIVATE "${CRYPT_LIBRARY}")
+target_link_libraries(chat2_data_user_business PUBLIC chat2Data::data chat2Data::proto PRIVATE "${CRYPT_LIBRARY}")
 
 # RPC 接口只接收外部构造的业务对象，由服务器构建器完成依赖组装。
 add_library(chat2_data_user_rpc STATIC userServiceImpl.cc)

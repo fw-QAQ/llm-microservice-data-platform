@@ -11,6 +11,7 @@
 #include <google/protobuf/message.h>
 #include <google/protobuf/util/json_util.h>
 
+#include "notifyRpcTestServer.h"
 #include "sessionData.h"
 #include "sessionManager.h"
 #include "testSupport.h"
@@ -43,7 +44,10 @@ protected:
         _sessions = std::make_shared<SessionData>(_database, _redis);
         _manager = std::make_shared<SessionManager>(_sessions, _users);
         _codes = std::make_shared<VerifyCodeData>(_redis);
-        _business = std::make_shared<UserBusiness>(_manager, _users, _codes);
+        _notifyRpc = NotifyRpcTestServer::instance();
+        _notifyRpc->reset();
+        _channels = _notifyRpc->channels();
+        _business = std::make_shared<UserBusiness>(_manager, _users, _codes, _channels);
         _service = std::make_unique<UserServiceImpl>(_business);
     }
 
@@ -112,6 +116,8 @@ protected:
     std::shared_ptr<SessionData> _sessions;  // 本用例的会话数据层，观察登录与退出结果。
     std::shared_ptr<SessionManager> _manager;  // 与业务层共享的会话管理器。
     std::shared_ptr<VerifyCodeData> _codes;  // 读取测试验证码及验证原子消费结果。
+    std::shared_ptr<NotifyRpcTestServer> _notifyRpc;  // 本机通知服务，不连接 SMTP。
+    std::shared_ptr<biterpc::SvcChannels> _channels;  // 待测业务调用的通知服务信道。
     std::shared_ptr<UserBusiness> _business;  // 外部构造并注入的真实业务对象。
     std::unique_ptr<UserServiceImpl> _service;  // 待测 RPC 实现，销毁早于其业务依赖。
 };
@@ -169,7 +175,7 @@ TEST_F(UserServiceImplTest, RejectsEveryMissingRequiredFieldAndRunsClosureOnce) 
     auto sessions = std::make_shared<SessionData>(_database, unavailableRedis);
     auto manager = std::make_shared<SessionManager>(sessions, users);
     auto codes = std::make_shared<VerifyCodeData>(unavailableRedis);
-    _service = std::make_unique<UserServiceImpl>(std::make_shared<UserBusiness>(manager, users, codes));
+    _service = std::make_unique<UserServiceImpl>(std::make_shared<UserBusiness>(manager, users, codes, _channels));
     const auto user = makeUser();
     const auto code = makeCode();
     const auto* service = _service->GetDescriptor();
@@ -206,7 +212,7 @@ TEST_F(UserServiceImplTest, ConvertsRedisExceptionsForAllTenRpcs) {
     auto sessions = std::make_shared<SessionData>(_database, unavailableRedis);
     auto manager = std::make_shared<SessionManager>(sessions, users);
     auto codes = std::make_shared<VerifyCodeData>(unavailableRedis);
-    _service = std::make_unique<UserServiceImpl>(std::make_shared<UserBusiness>(manager, users, codes));
+    _service = std::make_unique<UserServiceImpl>(std::make_shared<UserBusiness>(manager, users, codes, _channels));
     const auto user = makeUser();
     const auto code = makeCode();
     const auto* service = _service->GetDescriptor();
@@ -334,6 +340,11 @@ TEST_F(UserServiceImplTest, ReturnsOnlyCodeIdAndLogsInWithBoundCodeExactlyOnce) 
     ASSERT_TRUE(code);
     EXPECT_EQ(code->_email, user._email);
     EXPECT_EQ(code->_code.size(), 6U);
+    const auto requests = _notifyRpc->requests();
+    ASSERT_EQ(requests.size(), 1U);
+    EXPECT_EQ(requests[0].request_id(), codeId);
+    EXPECT_EQ(requests[0].email(), user._email);
+    EXPECT_EQ(requests[0].code(), code->_code);
     rpc::VcodeLoginRequest loginRequest;
     loginRequest.set_request_id("code-login-request");
     loginRequest.set_email(user._email);
@@ -497,6 +508,20 @@ TEST_F(UserServiceImplTest, ServesRealBrpcRequestsAndReturnsBusinessErrorsInTheP
     EXPECT_EQ(response.error_msg(), chat2Data::error2String(ErrorCode::USER_INVALID_ARGUMENT));
     server.Stop(0);
     server.Join();
+}
+
+TEST_F(UserServiceImplTest, GetCodeReturnsNotifyRejectionWithoutCodeId) {
+    _notifyRpc->setResponse(ErrorCode::NOTIFY_QUEUE_FULL);
+    rpc::GetCodeRequest request;
+    request.set_request_id("notify-rejected");
+    request.set_email(makeCode()._email);
+    rpc::GetCodeResponse response;
+    response.mutable_result()->set_code_id("previous-code-id");
+    invoke("GetCode", request, response, ErrorCode::NOTIFY_QUEUE_FULL);
+    EXPECT_FALSE(response.has_result());
+    const auto requests = _notifyRpc->requests();
+    ASSERT_EQ(requests.size(), 1U);
+    _keys.push_back("verifyCode:" + requests[0].request_id());
 }
 
 }  // namespace

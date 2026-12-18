@@ -1,39 +1,24 @@
 --- a/source/fdfs.cc
 +++ b/source/fdfs.cc
-@@ -1,9 +1,11 @@
- #include <cstdint>
+@@ -1,0 +2 @@
 +#include <cerrno>
- #include <iostream>
- #include <optional>
- #include <sstream>
- #include <cstdlib>
- #include <memory>
+@@ -6,0 +8 @@
 +#include <stdexcept>
- 
- #include "fdfs.h"
- 
-@@ -21,7 +23,7 @@
-     if (settings.trackers.empty())
-     {
-         std::cerr << "没有配置 Tracker 服务器" << std::endl;
+@@ -11,0 +14 @@
++#include <fastdfs/fdfs_shared_func.h>
+@@ -24 +27 @@
 -        std::abort();
 +        throw std::invalid_argument("没有配置 FastDFS Tracker 服务器");
-     }
- 
-     std::stringstream ss;
-@@ -54,7 +56,7 @@
-             << STRERROR(ret)
-             << std::endl;
- 
+@@ -57 +60 @@
 -        std::abort();
 +        throw std::runtime_error("FastDFS 全局配置初始化失败");
-     }
- }
- 
-@@ -256,6 +258,13 @@
- 
-     tracker_close_connection(tracker_server);
- 
+@@ -62,0 +66,5 @@
++    // 调用前必须已等待全部文件请求结束；客户端销毁接口不会释放独立的连接池。
++    if (g_use_connection_pool)
++    {
++        fdfs_connection_pool_destroy();
++    }
+@@ -258,0 +267,7 @@
 +    // 删除成功或远端已不存在均满足删除目的，允许数据库删除失败后安全重试。
 +    // 连接、认证及其他存储故障仍返回 false，不能被当作文件不存在。
 +    if (ret == ENOENT)
@@ -41,13 +26,7 @@
 +        return true;
 +    }
 +
-     if (ret != 0)
-     {
-         std::cerr
-@@ -266,4 +275,4 @@
-     }
-     return true;
- }
+@@ -269 +284 @@
 -} // namespace bitefdfs
 \ No newline at end of file
 +} // namespace bitefdfs

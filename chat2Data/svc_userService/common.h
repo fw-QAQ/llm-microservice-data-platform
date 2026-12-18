@@ -3,10 +3,19 @@
 #include <cstdint>
 #include <string>
 
-#include <bite_scaffold/odb.h>
-#include <bite_scaffold/redis.h>
+// 配置类型在此仅声明，完整定义由使用配置对象的构建器包含，避免实体映射引入连接依赖。
+namespace biteodb { struct mysql_settings; }
+namespace biteredis { struct redis_settings; }
 
-#include "../common/userStatus.h"
+namespace chat2Data {
+
+// 用户服务在线状态，实体与业务数据共用；数值同时用于数据库和缓存。
+enum class UserStatus {
+    OFFLINE = 0,  // 离线。
+    ONLINE = 1    // 在线。
+};
+
+}  // namespace chat2Data
 
 namespace userService {
 

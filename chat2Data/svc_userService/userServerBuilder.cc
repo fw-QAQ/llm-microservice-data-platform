@@ -1,5 +1,3 @@
-#include <cctype>
-#include <set>
 #include <stdexcept>
 #include <utility>
 
@@ -18,11 +16,6 @@
 #include "verifyCodeData.h"
 
 namespace userService {
-namespace {
-
-static constexpr int MAX_PORT = 65535;
-
-}  // namespace
 
 UserServerBuilder::UserServerBuilder() : _port(0) {
 }
@@ -57,58 +50,25 @@ UserServerBuilder& UserServerBuilder::setWatchServices(const std::vector<std::st
     return *this;
 }
 
+UserServerBuilder& UserServerBuilder::setNotifyServiceName(const std::string& serviceName) {
+    _notifyServiceName = serviceName;
+    return *this;
+}
+
+UserServerBuilder& UserServerBuilder::setDatabaseServiceName(const std::string& serviceName) {
+    _dbServiceName = serviceName;
+    return *this;
+}
+
 std::shared_ptr<UserServer> UserServerBuilder::build() {
-    //1.检查本服务的监听、注册和发现配置，MySQL/Redis 参数交给各自工厂检查
-    if (_port <= 0 || _port > MAX_PORT) {
-        throw std::invalid_argument("RPC 端口必须在 1~65535 范围内");
-    }
-    const std::string& serviceName = _registerCenterConfig._serviceName;
-    if (_registerCenterConfig._etcdAddr.empty() || serviceName.empty()) {
-        throw std::invalid_argument("注册中心地址或服务名不合法");
-    }
-    for (unsigned char character : serviceName) {
-        if (character == '/' || std::isspace(character) || std::iscntrl(character)) {
-            throw std::invalid_argument("注册服务名不能包含路径分隔符、空白或控制字符");
-        }
-    }
-    const std::string& address = _registerCenterConfig._serviceAddr;
-    const std::size_t separator = address.rfind(':');
-    if (separator == std::string::npos || separator == 0 || separator + 1 == address.size()
-        || address.find_first_of("/ \t\r\n") != std::string::npos) {
-        throw std::invalid_argument("服务地址必须使用 host:port 格式");
-    }
-    // 对外端口逐位读取，只接受十进制数字；每一步限制范围，避免长文本导致整数溢出。
-    int servicePort = 0;
-    for (std::size_t index = separator + 1; index < address.size(); ++index) {
-        const char digit = address[index];
-        if (digit < '0' || digit > '9') {
-            throw std::invalid_argument("服务地址端口只能包含数字");
-        }
-        servicePort = servicePort * 10 + digit - '0';
-        if (servicePort > MAX_PORT) {
-            throw std::invalid_argument("服务地址端口必须在 1~65535 范围内");
-        }
-    }
-    if (servicePort == 0) {
-        throw std::invalid_argument("服务地址端口必须在 1~65535 范围内");
-    }
-    if (_etcdAddr.empty() || _watchServices.empty()) {
-        throw std::invalid_argument("服务发现地址和监控服务列表不能为空");
-    }
-    std::set<std::string> uniqueNames;
-    for (const std::string& name : _watchServices) {
-        if (name.empty() || !uniqueNames.insert(name).second) {
-            throw std::invalid_argument("监控服务名称不合法或重复");
-        }
-        for (unsigned char character : name) {
-            if (character == '/' || std::isspace(character) || std::iscntrl(character)) {
-                throw std::invalid_argument("监控服务名不能包含路径分隔符、空白或控制字符");
-            }
-        }
-    }
+    //1.按管理者提供的服务名创建信道管理器，不在构建器中重复校验配置参数
     _svcChannels = std::make_shared<biterpc::SvcChannels>();
     for (const auto& name : _watchServices) {
         _svcChannels->setWatch(name);
+    }
+
+    if (!_dbServiceName.empty()) {
+        _svcChannels->setWatch(_dbServiceName);
     }
 
     //2.各创建一份 MySQL 和 Redis 对象，数据层通过 shared_ptr 共享句柄及连接池
@@ -118,7 +78,8 @@ std::shared_ptr<UserServer> UserServerBuilder::build() {
     auto sessionData = std::make_shared<SessionData>(mysql, redis);
     auto verifyCodeData = std::make_shared<VerifyCodeData>(redis);
     auto sessionManager = std::make_shared<SessionManager>(sessionData, userData);
-    auto userBusiness = std::make_shared<UserBusiness>(sessionManager, userData, verifyCodeData, _svcChannels);
+    auto userBusiness = std::make_shared<UserBusiness>(
+        sessionManager, userData, verifyCodeData, _svcChannels, _notifyServiceName, _dbServiceName);
 
     //3.按工厂要求用 new 创建接口，所有权随下一步调用交给 RPC 服务器
     auto* rpcService = new UserServiceImpl(userBusiness);

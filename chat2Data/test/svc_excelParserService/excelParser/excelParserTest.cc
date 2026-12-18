@@ -69,6 +69,29 @@ TEST_F(WorkbookTest, NormalizesUnicodeHeadersAndAvoidsCollisions) {
     }
 }
 
+// 末行和右侧列只有格式时不扩展数据范围，内部空行、空列和没有缓存值的公式仍须保留。
+TEST_F(WorkbookTest, IgnoresTrailingFormattingOnly) {
+    //1.把样式延伸到 Excel 的最后一行，真实数据只到第三行和第三列。
+    OpenXLSX::XLDocument document;
+    document.open(_filePath);
+    OpenXLSX::XLWorksheet sheet = document.workbook().worksheet("空表");
+    sheet.cell("A1").value() = "编号";
+    sheet.cell("C3").formula() = "1+2";
+    sheet.cell("J1").setCellFormat(0);
+    sheet.cell("J1048576").setCellFormat(0);
+    ASSERT_EQ(sheet.rowCount(), 1048576U);
+    document.save();
+    document.close();
+
+    //2.检查重新打开文件后的解析结果，第一行作为表头，不计入数据行。
+    const std::vector<WorksheetData> data = _parser->getWorksheetData(_filePath, {"空表"});
+    ASSERT_EQ(data.size(), 1U);
+    ASSERT_EQ(data[0]._columns.size(), 3U);
+    ASSERT_EQ(data[0]._rows.size(), 2U);
+    EXPECT_EQ(data[0]._columns[1]._name, "column_2");
+    EXPECT_EQ(data[0]._rows[0][0]._type, "Empty");
+}
+
 TEST_F(WorkbookTest, PreservesSparseColumnsEmptyRowsAndInt64AndDoublePrecision) {
     OpenXLSX::XLDocument document;
     document.open(_filePath);

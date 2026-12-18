@@ -12,14 +12,16 @@ namespace brpc {
 DECLARE_bool(graceful_quit_on_sigterm);
 }
 //MySQL的设置
-DEFINE_string(mysql_host, "192.168.88.128", "MySQL 主机");
+// MySQL 位于独立容器，主机应使用数据库容器名，不能填用户服务自身的 RPC 注册 IP。
+DEFINE_string(mysql_host, "dev-mysql", "MySQL 主机");
 DEFINE_int32(mysql_port, 3306, "MySQL 端口，1~65535");
 DEFINE_string(mysql_user, "root", "MySQL 用户名");
 DEFINE_string(mysql_password, "123456", "MySQL 密码，可使用 --fromenv=mysql_password 读取环境变量");
 DEFINE_string(mysql_database, "chat2Data", "MySQL 数据库名");
 DEFINE_string(mysql_charset, "utf8mb4", "MySQL 字符集");
 //Redis的设置
-DEFINE_string(redis_host, "192.168.88.128", "Redis 主机");
+// Redis 同样使用自己的容器名，Docker 网络会解析到缓存服务当前的地址。
+DEFINE_string(redis_host, "dev-redis", "Redis 主机");
 DEFINE_int32(redis_port, 6379, "Redis 端口，1~65535");
 DEFINE_string(redis_password, "123456", "Redis 密码，可使用 --fromenv=redis_password 读取环境变量");
 DEFINE_int32(redis_db, 0, "Redis 数据库索引，非负");
@@ -27,11 +29,12 @@ DEFINE_int32(redis_db, 0, "Redis 数据库索引，非负");
 //rpc服务器的配置
 DEFINE_int32(user_port, 9001, "用户 RPC 监听端口，1~65535");
 DEFINE_string(user_service, "userService", "用户子服务注册名称，与网关配置一致");
-DEFINE_string(user_addr, "127.0.0.1:9001", "用户子服务对外公布的 host:port 地址");
+DEFINE_string(user_addr, "172.18.0.6:9001", "用户子服务对外公布的 host:port 地址");
 
 DEFINE_string(registry_addr, "http://dev-etcd:2379", "服务注册使用的 Etcd 地址");
 DEFINE_string(etcd_addr, "http://dev-etcd:2379", "服务发现使用的 Etcd 地址");
-DEFINE_string(notify_service, "notifyService", "需要监控的通知子服务名称");
+DEFINE_string(db_service, "DataBaseService", "退出登录清理数据库连接的服务名");
+DEFINE_string(notify_service, "NotifyService", "需要监控并调用的通知子服务名称");
 
 DEFINE_bool(log_async, false, "是否使用异步日志");
 DEFINE_int32(log_level, 2, "日志级别：0 trace，1 debug，2 info，3 warn，4 error，5 critical，6 off");
@@ -44,6 +47,11 @@ int main(int argc, char* argv[]) {
         gflags::SetUsageMessage("chat2Data 用户 RPC 服务");
         // 使用 brpc 自带的 SIGTERM 优雅退出开关，信号处理和请求回收交给框架。
         brpc::FLAGS_graceful_quit_on_sigterm = true;
+#if defined(__SANITIZE_ADDRESS__)
+        // 当前 BRPC 的 bthread 切栈异常路径与 ASan 不兼容，实际业务入口默认使用 pthread。
+        // 只调整 ASan 构建的默认执行模式，保留内存检测以及显式命令行配置。
+        gflags::SetCommandLineOptionWithMode("usercode_in_pthread", "true", gflags::SET_FLAGS_DEFAULT);
+#endif
         gflags::ParseCommandLineFlags(&argc, &argv, true);
         if (FLAGS_log_level < static_cast<int>(spdlog::level::trace)
             || FLAGS_log_level > static_cast<int>(spdlog::level::off)) {
@@ -95,7 +103,9 @@ int main(int argc, char* argv[]) {
             .setPort(FLAGS_user_port)
             .setRegisterCenterConfig(registerConfig)
             .setEtcdAddr(FLAGS_etcd_addr)
-            .setWatchServices({FLAGS_notify_service})
+            .setWatchServices({FLAGS_notify_service, FLAGS_db_service})
+            .setDatabaseServiceName(FLAGS_db_service)
+            .setNotifyServiceName(FLAGS_notify_service)
             .build();
 
         //4.主线程直接等待 Ctrl+C，由 brpc 完成退出信号处理和 RPC 停止

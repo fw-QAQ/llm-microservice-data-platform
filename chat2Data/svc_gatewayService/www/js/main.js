@@ -673,7 +673,6 @@ async function updateModelsList() {
 async function updateSessionsList() {
     try {
         const response = await ModelAPI.getSessions();
-        console.log('获取会话列表响应:', response);
         if (response.success) {
             const list = (response.result && response.result.chatSessionLists) || [];
             APP_STATE.sessions = list.map(s => ({
@@ -808,42 +807,74 @@ function updateModelSelector() {
     });
 }
 
-// 更新会话列表显示
+// 按最近活跃时间分组。只筛选已加载的会话，输入关键词或切换类型都不用重新请求接口。
 function updateSessionsListDisplay() {
-    const sessionsList = document.getElementById('sessions-list');
-    if (!sessionsList) return;
-    
-    sessionsList.innerHTML = '';
-    
-    if (APP_STATE.sessions.length === 0) {
-        sessionsList.innerHTML = '<div class="empty-state">暂无会话记录</div>';
+    const list = document.getElementById('sessions-list');
+    if (!list) return;
+
+    const keyword = document.getElementById('history-search').value.trim().toLowerCase();
+    const type = document.querySelector('.history-filter [aria-pressed="true"]').dataset.type;
+    const row = document.getElementById('history-row').content.firstElementChild;
+    const sessions = APP_STATE.sessions.filter(session => {
+        if (type && session.sessionType !== type) return false;
+        return [session.title || session.first_user_message_content || '未命名会话', session.model || '']
+            .some(value => value.toLowerCase().includes(keyword));
+    });
+
+    list.replaceChildren();
+    document.getElementById('history-count').textContent = sessions.length;
+    if (!sessions.length) {
+        const empty = document.createElement('p');
+        empty.className = 'history-empty';
+        empty.textContent = keyword || type ? '没有匹配的会话，试试其他关键词或类型' : '暂无会话记录';
+        list.appendChild(empty);
         return;
     }
-    
-    APP_STATE.sessions.forEach(session => {
-        const sessionItem = document.createElement('div');
-        sessionItem.className = 'session-item';
-        
-        sessionItem.innerHTML = `
-            <div class="session-info">
-                <div class="session-title">${session.title || '未命名会话'}</div>
-                <div class="session-time">${formatTime(session.created_at * 1000)}</div>
-            </div>
-            <button class="session-delete">删除</button>
-        `;
-        
-        const deleteBtn = sessionItem.querySelector('.session-delete');
-        deleteBtn.addEventListener('click', (e) => {
-            e.stopPropagation();
-            deleteSession(session.id);
-        });
-        
-        sessionItem.addEventListener('click', () => {
-            switchToSession(session);
-        });
-        
-        sessionsList.appendChild(sessionItem);
-    });
+
+    // 接口时间以秒为单位，前端刚创建的会话用 Date.now() 记录毫秒。
+    function lastActive(session) {
+        const time = session.updated_at || session.created_at;
+        return time < 1e12 ? time * 1000 : time;
+    }
+    sessions.sort((a, b) => lastActive(b) - lastActive(a));
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    const yesterday = new Date(today);
+    yesterday.setDate(today.getDate() - 1);
+    const week = new Date(today);
+    week.setDate(today.getDate() - 6);
+
+    let previousGroup = '';
+    for (const session of sessions) {
+        const active = lastActive(session);
+        const group = active >= today ? '今天' : active >= yesterday ? '昨天' : active >= week ? '近 7 天' : '更早';
+        if (group !== previousGroup) {
+            const heading = document.createElement('h3');
+            heading.textContent = group;
+            list.appendChild(heading);
+            previousGroup = group;
+        }
+
+        // 标题来自用户的首条消息，只按文本展示。打开和删除各有独立按钮，键盘也能分别操作。
+        const item = row.cloneNode(true);
+        const title = session.title || session.first_user_message_content || '未命名会话';
+        item.dataset.type = session.sessionType || 'excel';
+        const label = item.querySelector('.history-title');
+        label.textContent = title;
+        label.title = session.first_user_message_content || title;
+        item.querySelector('.history-type').textContent = item.dataset.type === 'database' ? '智能 DB' : '智能 Excel';
+        const model = item.querySelector('.history-model');
+        model.textContent = model.dataset.model = session.model || '';
+        item.querySelector('.history-messages').textContent = `${session.message_count || 0} 条消息`;
+        const time = item.querySelector('time');
+        time.textContent = formatTime(active);
+        time.title = new Date(active).toLocaleString('zh-CN');
+        item.querySelector('.session-open').onclick = () => switchToSession(session);
+        const remove = item.querySelector('.session-delete');
+        remove.setAttribute('aria-label', `删除会话“${title}”`);
+        remove.onclick = () => deleteSession(session.id, title);
+        list.appendChild(item);
+    }
 }
 
 // 更新文件列表显示
@@ -930,11 +961,9 @@ function updateFilesListDisplay() {
 async function switchToSession(session) {
     try {
         console.log('=== 开始切换会话 ===');
-        console.log('会话信息:', session);
         
         // 获取会话历史
         const historyResponse = await ModelAPI.getSessionHistory(session.id);
-        console.log('会话历史响应:', historyResponse);
         
         if (historyResponse.success) {
             // 优先使用会话列表中的sessionType，如果不存在则从historyResponse中获取
@@ -1011,7 +1040,6 @@ async function switchToExcelSession(session, historyResponse) {
             sessionType: 'excel'
         };
         APP_STATE.messages = APP_STATE.currentSession.messages;
-        console.log('当前会话已设置:', APP_STATE.currentSession);
         console.log('会话ID:', APP_STATE.currentSession.id);
         // 设置当前会话的文件ID
         const sessionFileId = historyResponse.result && historyResponse.result.fileId;
@@ -1089,7 +1117,6 @@ async function switchToDatabaseSession(session, historyResponse) {
         const dbConnectionInfo = session.dbConnectionInfo || (historyResponse.result && historyResponse.result.dbConnectionInfo);
         const dbConnectId = historyResponse.result && historyResponse.result.dbConnectId;
         
-        console.log('数据库会话连接信息:', dbConnectionInfo, '(来源:', session.dbConnectionInfo ? '会话列表' : '历史响应', ')');
         
         if (!dbConnectionInfo) {
             showMessage('该会话的数据库连接信息已丢失，请重新连接数据库', 'error');
@@ -1101,7 +1128,6 @@ async function switchToDatabaseSession(session, historyResponse) {
         try {
             // 解析数据库连接信息
             const connectionInfo = JSON.parse(dbConnectionInfo);
-            console.log('解析后的连接信息:', connectionInfo);
             
             // 判断数据库类型
             let dbType = 'MySQL';
@@ -1126,8 +1152,9 @@ async function switchToDatabaseSession(session, historyResponse) {
                 throw new Error('无法识别数据库类型');
             }
             
-            console.log('构建的连接数据:', connectionData);
             
+            // 仅记录类型，避免打印包含密码的原始会话、连接对象或序列化字符串。
+            console.log('恢复数据库会话', session.id, dbType);
             // 尝试重新连接数据库
             const connectResponse = await connectDatabase(connectionData);
             
@@ -1415,9 +1442,7 @@ function displayDBHistoryMessage(message) {
             // 使用格式化显示（与Excel页面一致）
             console.log('  → 使用格式化显示');
             displayFormattedMessage(messageContent, content);
-        } else {
-            // 普通文本
-            console.log('  → 使用普通文本显示');
+        } else if (!renderEmailStatus(messageEl, messageContent, content)) {
             messageContent.innerHTML = `<div class="markdown-content">${content.replace(/\n/g, '<br>')}</div>`;
         }
     }
@@ -1485,9 +1510,7 @@ function displayHistoryMessage(message) {
             // 使用格式化显示
             console.log('  → 使用格式化显示');
             displayFormattedMessage(messageContent, content);
-            } else {
-            // 普通文本
-            console.log('  → 使用普通文本显示');
+        } else if (!renderEmailStatus(messageEl, messageContent, content)) {
             messageContent.innerHTML = `<div class="markdown-content">${content.replace(/\n/g, '<br>')}</div>`;
         }
                 }
@@ -2740,17 +2763,16 @@ window.downloadFile = async function(fileId) {
     }
 }
 
-// 使用页面内的确认框询问是否删除文件，只有明确确认才继续调用删除接口。
-function confirmFileDeletion(fileId) {
+// 文件和会话共用页面内的确认框，只有明确确认才继续调用删除接口。
+function confirmDeletion(type, name) {
     const dialog = document.getElementById('file-delete-dialog');
     if (dialog.open) {
         return Promise.resolve(false);
     }
 
-    const file = APP_STATE.files.find(item => (item.fileId || item.id) === fileId);
-    const fileName = file && (file.fileName || file.name);
-    document.getElementById('file-delete-message').textContent = fileName
-        ? `确定要删除文件“${fileName}”吗？` : '确定要删除这个文件吗？';
+    document.getElementById('file-delete-title').textContent = `删除${type}`;
+    document.getElementById('file-delete-message').textContent = name
+        ? `确定要删除${type}“${name}”吗？` : `确定要删除这个${type}吗？`;
     dialog.returnValue = 'cancel';
 
     // 原生 dialog 管理焦点与 Escape；关闭后仅以按钮返回值判断是否确认。
@@ -2762,7 +2784,8 @@ function confirmFileDeletion(fileId) {
 
 // 删除文件
 async function deleteFile(fileId) {
-    if (!await confirmFileDeletion(fileId)) {
+    const file = APP_STATE.files.find(item => (item.fileId || item.id) === fileId);
+    if (!await confirmDeletion('文件', file && (file.fileName || file.name))) {
         return;
     }
     
@@ -2782,8 +2805,8 @@ async function deleteFile(fileId) {
 }
 
 // 删除会话
-async function deleteSession(sessionId) {
-    if (!confirm('确定要删除这个会话吗？')) {
+async function deleteSession(sessionId, title) {
+    if (!await confirmDeletion('会话', title)) {
         return;
     }
     
@@ -2817,6 +2840,18 @@ async function deleteSession(sessionId) {
 
 // 初始化页面导航
 function initPageNavigation() {
+    const search = document.getElementById('history-search');
+    search.addEventListener('input', updateSessionsListDisplay);
+    const filters = document.querySelectorAll('.history-filter button');
+    for (const filter of filters) {
+        filter.addEventListener('click', () => {
+            for (const button of filters) {
+                button.setAttribute('aria-pressed', button === filter);
+            }
+            updateSessionsListDisplay();
+        });
+    }
+
     const navItems = document.querySelectorAll('.nav-item');
     
     navItems.forEach(item => {
@@ -2918,7 +2953,6 @@ function switchPage(pageName) {
             else if (pageName === 'history') {
                 try {
                     const sessionsResponse = await ModelAPI.getSessions();
-                    console.log('switchPage - 获取会话列表响应:', sessionsResponse);
                     if (sessionsResponse && sessionsResponse.success) {
                         const list = (sessionsResponse.result && sessionsResponse.result.chatSessionLists) || [];
                         APP_STATE.sessions = list.map(s => ({
@@ -4024,7 +4058,6 @@ async function handleDatabaseNewSession() {
         
         // 获取当前数据库连接信息
         const dbConnectionInfo = APP_STATE.databases.current.connectionInfo;
-        console.log('使用数据库连接信息:', dbConnectionInfo);
         
         // 创建会话时传递sessionType和dbConnectionInfo
         const response = await ModelAPI.createSession(selectedModel, 'database', dbConnectionInfo);
@@ -4061,7 +4094,6 @@ async function handleDatabaseNewSession() {
             }
             
             console.log('========== 数据库会话已创建 ==========');
-            console.log('当前会话状态:', APP_STATE.currentSession);
             console.log('会话ID:', APP_STATE.currentSession.id);
             console.log('===================================');
             
@@ -4095,7 +4127,6 @@ async function handleDatabaseNewSession() {
         } else {
             const errorMsg = response?.message || '创建会话失败';
             showMessage(errorMsg, 'error');
-            console.error('数据库会话创建失败:', response);
         }
     } catch (error) {
         console.error('创建数据库会话异常:', error);
@@ -4151,6 +4182,7 @@ async function handleDatabaseSendMessage() {
     
     // 禁用发送按钮
     dbSendBtn.disabled = true;
+    let pendingReply;
     
     // 显示用户消息
     const dbChatMessages = document.getElementById('db-chat-messages');
@@ -4234,6 +4266,7 @@ async function handleDatabaseSendMessage() {
         }
 
         // 发送消息（使用数据库连接ID、数据库名和表名）
+        pendingReply = showReplyPending(dbChatMessages);
         await ModelAPI.sendMessage(
             actualChatSessionId,
             message,
@@ -4244,6 +4277,7 @@ async function handleDatabaseSendMessage() {
             tableName,  // 传递表名
             // onChunk回调
             (chunk) => {
+                if (!streamContent) pendingReply?.remove();
                 streamContent += chunk;
                 console.log('[数据库onChunk] 收到chunk，长度:', chunk.length, '累计长度:', streamContent.length);
                 
@@ -4359,7 +4393,7 @@ async function handleDatabaseSendMessage() {
                 const messageEl = document.getElementById(`message-${messageId}`);
                 if (messageEl) {
                     const messageContent = messageEl.querySelector('.message-content');
-                    if (messageContent) {
+                    if (messageContent && !messageEl.classList.contains('email-failure')) {
                         messageContent.innerHTML = '<div class="markdown-content">消息发送失败: ' + (error.message || error.toString()) + '</div>';
                     }
                 } else {
@@ -4386,6 +4420,7 @@ async function handleDatabaseSendMessage() {
         console.error('发送数据库消息失败:', error);
         showMessage('消息发送失败: ' + error.message, 'error');
     } finally {
+        pendingReply?.remove();
         // 重新启用发送按钮
         dbSendBtn.disabled = false;
     }
@@ -4711,68 +4746,8 @@ function displayTablePreview(tableSchema) {
 
 // 显示数据库表分页控件
 function displayTablePagination() {
-    const paginationContainer = document.getElementById('table-pagination');
-    if (!paginationContainer) {
-        const tablePreview = document.getElementById('table-preview-content');
-        if (tablePreview) {
-            const container = document.createElement('div');
-            container.id = 'table-pagination';
-            container.className = 'pagination-container';
-            container.style.cssText = 'display: flex; justify-content: center; align-items: center; margin-top: 20px; gap: 10px;';
-            tablePreview.appendChild(container);
-        }
-    }
-    
-    const container = document.getElementById('table-pagination');
-    if (!container) return;
-    
-    container.innerHTML = '';
-    
-    const { currentPage, totalPages, totalRows, pageSize } = APP_STATE.databases.tablePagination;
-    
-    const infoSpan = document.createElement('span');
-    infoSpan.textContent = `共 ${totalRows} 行`;
-    infoSpan.style.color = '#6c757d';
-    container.appendChild(infoSpan);
-    
-    const prevBtn = document.createElement('button');
-    prevBtn.textContent = '上一页';
-    prevBtn.className = 'pagination-btn';
-    prevBtn.disabled = currentPage <= 1;
-    prevBtn.onclick = () => loadTablePage(currentPage - 1);
-    container.appendChild(prevBtn);
-    
-    const pageSpan = document.createElement('span');
-    pageSpan.textContent = `${currentPage} / ${totalPages}`;
-    pageSpan.style.margin = '0 10px';
-    container.appendChild(pageSpan);
-    
-    const nextBtn = document.createElement('button');
-    nextBtn.textContent = '下一页';
-    nextBtn.className = 'pagination-btn';
-    nextBtn.disabled = currentPage >= totalPages;
-    nextBtn.onclick = () => loadTablePage(currentPage + 1);
-    container.appendChild(nextBtn);
-    
-    const jumpInput = document.createElement('input');
-    jumpInput.type = 'number';
-    jumpInput.min = '1';
-    jumpInput.max = totalPages.toString();
-    jumpInput.value = currentPage.toString();
-    jumpInput.style.width = '60px';
-    jumpInput.style.padding = '5px';
-    container.appendChild(jumpInput);
-    
-    const jumpBtn = document.createElement('button');
-    jumpBtn.textContent = '跳转';
-    jumpBtn.className = 'pagination-btn';
-    jumpBtn.onclick = () => {
-        const page = parseInt(jumpInput.value);
-        if (page >= 1 && page <= totalPages) {
-            loadTablePage(page);
-        }
-    };
-    container.appendChild(jumpBtn);
+    const { currentPage, totalPages, totalRows } = APP_STATE.databases.tablePagination;
+    renderPreviewPagination('table-pagination', currentPage, totalPages, totalRows, loadTablePage);
 }
 
 // 加载数据库表指定页数据

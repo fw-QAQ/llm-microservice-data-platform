@@ -87,7 +87,8 @@ function switchSheet(sheet, index) {
     excelTotalPages = sheet.totalPages || 1;
     excelTotalRows = sheet.totalRows || 0;
     
-    // 清空表格
+    // 空工作表会提前返回，先刷新分页，避免沿用上个工作表的页码。
+    displayExcelPagination();
     excelTable.innerHTML = '';
     
     if (!sheet.data || sheet.data.length === 0) {
@@ -160,79 +161,11 @@ function switchSheet(sheet, index) {
         
         excelTable.appendChild(row);
     }
-    
-    // 显示分页控件
-    displayExcelPagination();
 }
 
 // 显示Excel分页控件
 function displayExcelPagination() {
-    const paginationContainer = document.getElementById('excel-pagination');
-    if (!paginationContainer) {
-        // 如果分页容器不存在，创建一个
-        const excelPreview = document.getElementById('excel-preview');
-        if (excelPreview) {
-            const container = document.createElement('div');
-            container.id = 'excel-pagination';
-            container.className = 'pagination-container';
-            container.style.cssText = 'display: flex; justify-content: center; align-items: center; margin-top: 20px; gap: 10px;';
-            excelPreview.appendChild(container);
-        }
-    }
-    
-    const container = document.getElementById('excel-pagination');
-    if (!container) return;
-    
-    container.innerHTML = '';
-    
-    // 总行数信息
-    const infoSpan = document.createElement('span');
-    infoSpan.textContent = `共 ${excelTotalRows} 行`;
-    infoSpan.style.color = '#6c757d';
-    container.appendChild(infoSpan);
-    
-    // 上一页按钮
-    const prevBtn = document.createElement('button');
-    prevBtn.textContent = '上一页';
-    prevBtn.className = 'pagination-btn';
-    prevBtn.disabled = excelCurrentPage <= 1;
-    prevBtn.onclick = () => loadExcelPage(excelCurrentPage - 1);
-    container.appendChild(prevBtn);
-    
-    // 页码信息
-    const pageSpan = document.createElement('span');
-    pageSpan.textContent = `${excelCurrentPage} / ${excelTotalPages}`;
-    pageSpan.style.margin = '0 10px';
-    container.appendChild(pageSpan);
-    
-    // 下一页按钮
-    const nextBtn = document.createElement('button');
-    nextBtn.textContent = '下一页';
-    nextBtn.className = 'pagination-btn';
-    nextBtn.disabled = excelCurrentPage >= excelTotalPages;
-    nextBtn.onclick = () => loadExcelPage(excelCurrentPage + 1);
-    container.appendChild(nextBtn);
-    
-    // 跳转到指定页
-    const jumpInput = document.createElement('input');
-    jumpInput.type = 'number';
-    jumpInput.min = '1';
-    jumpInput.max = excelTotalPages.toString();
-    jumpInput.value = excelCurrentPage.toString();
-    jumpInput.style.width = '60px';
-    jumpInput.style.padding = '5px';
-    container.appendChild(jumpInput);
-    
-    const jumpBtn = document.createElement('button');
-    jumpBtn.textContent = '跳转';
-    jumpBtn.className = 'pagination-btn';
-    jumpBtn.onclick = () => {
-        const page = parseInt(jumpInput.value);
-        if (page >= 1 && page <= excelTotalPages) {
-            loadExcelPage(page);
-        }
-    };
-    container.appendChild(jumpBtn);
+    renderPreviewPagination('excel-pagination', excelCurrentPage, excelTotalPages, excelTotalRows, loadExcelPage);
 }
 
 // 加载Excel指定页数据
@@ -379,9 +312,7 @@ async function handleFileUpload(file) {
         // 4. 【修复】如果存在当前会话，将文件与会话关联（先创建会话，后上传文件的情况）
         console.log('========== 开始检查是否需要关联文件和会话 ==========');
         console.log('APP_STATE 存在:', typeof APP_STATE !== 'undefined' && APP_STATE);
-        console.log('APP_STATE.currentSession 存在:', APP_STATE && APP_STATE.currentSession);
         console.log('APP_STATE.currentSession.id 存在:', APP_STATE && APP_STATE.currentSession && APP_STATE.currentSession.id);
-        console.log('APP_STATE.currentSession 完整对象:', APP_STATE && APP_STATE.currentSession);
         
         if (typeof APP_STATE !== 'undefined' && APP_STATE && APP_STATE.currentSession && APP_STATE.currentSession.id) {
             try {
@@ -402,7 +333,6 @@ async function handleFileUpload(file) {
                     if (typeof APP_STATE !== 'undefined' && APP_STATE && APP_STATE.currentSession) {
                         APP_STATE.currentSession.fileId = fileId;
                         console.log('✓✓✓ 已更新前端会话的fileId:', fileId);
-                        console.log('✓✓✓ 当前会话对象:', APP_STATE.currentSession);
                         console.log('✓✓✓ 验证fileId是否已设置:', APP_STATE.currentSession.fileId === fileId);
                         console.log('✓✓✓ 验证会话ID是否匹配:', APP_STATE.currentSession.id === chatSessionId);
                         
@@ -438,7 +368,6 @@ async function handleFileUpload(file) {
                 console.warn('原因: APP_STATE.currentSession 不存在');
             } else if (!APP_STATE.currentSession.id) {
                 console.warn('原因: APP_STATE.currentSession.id 不存在');
-                console.warn('currentSession 对象:', APP_STATE.currentSession);
             }
         }
         

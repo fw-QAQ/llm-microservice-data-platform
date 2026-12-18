@@ -16,7 +16,7 @@
 //rpc服务器的端口
 DEFINE_int32(listen_port, 9004, "文件 RPC 监听端口");
 DEFINE_string(service_name, "FileService", "文件子服务注册名称");
-DEFINE_string(service_addr, "172.18.0.2:9004", "向其他服务公布的 host:port 地址");
+DEFINE_string(service_addr, "172.18.0.6:9004", "向其他服务公布的 host:port 地址");
 DEFINE_string(etcd_addr, "http://dev-etcd:2379", "服务注册与发现地址");
 DEFINE_string(user_service, "userService", "内部身份查询使用的用户服务名");
 DEFINE_string(db_service, "DataBaseService", "动态表与 SQLite 连接清理服务名");

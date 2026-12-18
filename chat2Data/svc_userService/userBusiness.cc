@@ -9,11 +9,15 @@
 #include <utility>
 
 #include <bite_scaffold/log.h>
+#include <bite_scaffold/rpc.h>
 #include <bite_scaffold/util.h>
+#include <brpc/controller.h>
 #include <crypt.h>
 #include <openssl/crypto.h>
 
 #include "errorHandler.h"
+#include "notifyService.pb.h"
+#include "dbService.pb.h"
 #include "sessionManager.h"
 #include "userBusiness.h"
 #include "userData.h"
@@ -29,6 +33,8 @@ static constexpr std::size_t BCRYPT_HASH_BYTES = 60;  // 当前 bcrypt 存储字
 static constexpr std::size_t SALT_BYTES = 16;  // 每份新密码哈希使用的随机盐字节数。
 static constexpr std::size_t VERIFY_CODE_LENGTH = 6;  // 验证码正文是六位数字字符串，保留前导零。
 static constexpr std::int64_t VERIFY_CODE_TTL_SECONDS = 5 * 60;  // 与验证码数据层保持一致的五分钟期限。
+static constexpr int DB_RPC_TIMEOUT_MS = 30000;  // 退出时等待数据库连接清理，单位毫秒。
+static constexpr int NOTIFY_RPC_TIMEOUT_MS = 2000;  // 只等待通知服务接收任务，不等待 SMTP 投递。
 
 std::string hashPassword(const std::string& password) {
     //1.注册入口已检查原始密码，这里为本次新密码哈希生成独立随机盐
@@ -119,12 +125,15 @@ void validateEmail(const std::string& email) {
 
 UserBusiness::UserBusiness(std::shared_ptr<SessionManager> sessionManager, std::shared_ptr<UserData> userData,
                            std::shared_ptr<VerifyCodeData> verifyCodeData,
-                           std::shared_ptr<biterpc::SvcChannels> serviceChannels)
+                           std::shared_ptr<biterpc::SvcChannels> serviceChannels,
+                           const std::string& notifyServiceName, const std::string& dbServiceName)
     : _sessionManager(std::move(sessionManager)),
       _verifyCodeData(std::move(verifyCodeData)),
       _serviceChannels(std::move(serviceChannels)),
+      _dbServiceName(dbServiceName),
+      _notifyServiceName(notifyServiceName),
       _userData(std::move(userData)) {
-    // 核心依赖必须可用；验证码依赖在调用对应接口时检查，邮件 RPC 仍按 TODO 暂缓接入。
+    // 核心依赖必须可用；验证码数据层和通知信道依赖在调用对应接口时检查。
     if (!_sessionManager || !_userData) {
         throw chat2Data::Chat2DataException(chat2Data::ErrorCode::USER_INVALID_ARGUMENT);
     }
@@ -231,25 +240,57 @@ std::string UserBusiness::passwordLogin(const std::string& username, const std::
 }
 
 std::string UserBusiness::getVerifyCode(const std::string& email) {
-    //1.校验邮箱及验证码数据层依赖
+    //1.校验邮箱及验证码、通知信道依赖
     validateEmail(email);
-    if (!_verifyCodeData) {
+    if (!_verifyCodeData || !_serviceChannels) {
         throw chat2Data::Chat2DataException(chat2Data::ErrorCode::USER_INVALID_ARGUMENT);
     }
-    //2.生成验证码记录ID和六位数字验证码
+
+    //2.先取得通知信道，无可用节点时不创建新的验证码记录
+    auto channel = _serviceChannels->getNode(_notifyServiceName);
+    if (!channel) {
+        ERR("没有可用的通知服务节点: service={}", _notifyServiceName);
+        throw chat2Data::Chat2DataException(chat2Data::ErrorCode::USER_BUSINESS_ERROR);
+    }
+
+    //3.生成验证码记录ID和六位数字验证码
     VerifyCodeInfo codeInfo;
     codeInfo._codeId = chat2Data::Utils::uuid();
     // 数字码重载直接返回六位字符串，保留 000123 等前导零，不转换为整数。
     codeInfo._code = biteutil::Random::code(VERIFY_CODE_LENGTH);
-    //3.绑定邮箱和创建时间，保存验证码到Redis
+
+    //4.绑定邮箱和创建时间，先保存验证码到 Redis，再提交邮件任务
     codeInfo._email = email;
     // system_clock 的纪元时间通过 duration_cast 换算成验证码记录约定的 Unix 整秒。
     codeInfo._createdAt = std::chrono::duration_cast<std::chrono::seconds>(
         std::chrono::system_clock::now().time_since_epoch()).count();
     _verifyCodeData->saveVerifyCode(codeInfo);
-    INF("{}", "验证码已生成并保存");
-    //4.TODO:调用邮件子服务，将验证码发送到codeInfo._email
-    //5.返回验证码记录ID
+
+    //5.Stub 借用局部共享信道，同步等待通知服务入队；记录 ID 同时作为内部请求的关联 ID
+    chat2Data::notifyService::NotifyService_Stub stub(channel.get());
+    chat2Data::notifyService::SendVerifyCodeRequest request;
+    request.set_request_id(codeInfo._codeId);
+    request.set_email(codeInfo._email);
+    request.set_code(codeInfo._code);
+    chat2Data::notifyService::SendVerifyCodeResponse response;
+    brpc::Controller controller;
+    // 只约束本次调用，不修改共享信道；超时可能已经入队，禁用重试以免重复发信。
+    controller.set_timeout_ms(NOTIFY_RPC_TIMEOUT_MS);
+    controller.set_max_retry(0);
+    stub.SendVerifyCode(&controller, &request, &response, nullptr);
+    if (controller.Failed()) {
+        ERR("调用通知服务失败: service={}, codeId={}, reason={}",
+            _notifyServiceName, codeInfo._codeId, controller.ErrorText());
+        throw chat2Data::Chat2DataException(chat2Data::ErrorCode::USER_BUSINESS_ERROR);
+    }
+    if (response.error_code() != static_cast<int>(chat2Data::ErrorCode::SUCCESS)) {
+        WRN("通知服务未接收验证码邮件任务: codeId={}, errorCode={}",
+            codeInfo._codeId, response.error_code());
+        throw chat2Data::Chat2DataException(static_cast<chat2Data::ErrorCode>(response.error_code()));
+    }
+
+    //6.仅在缓存成功且通知服务已接收任务后返回 ID，验证码正文不写入日志或响应
+    INF("验证码已保存，通知服务已接收邮件任务: codeId={}", codeInfo._codeId);
     return codeInfo._codeId;
 }
 
@@ -325,7 +366,7 @@ void UserBusiness::logout(const std::string& sessionId) {
     if (sessionId.empty()) {
         throw chat2Data::Chat2DataException(chat2Data::ErrorCode::USER_INVALID_ARGUMENT);
     }
-    //1.通过会话获取用户ID
+    //1.从待退出的会话取得用户 ID，重复退出时可能已经查不到会话
     std::string userId;
     try {
         userId = _sessionManager->getUserId(sessionId);
@@ -335,9 +376,15 @@ void UserBusiness::logout(const std::string& sessionId) {
             throw;
         }
     }
-    //2.删除会话信息及缓存
+
+    //2.先让数据库子服务清理连接，再删除登录会话
+    // 如果先删会话，清理失败后再次退出就无法通过 sessionId 找回用户 ID。
+    if (!userId.empty() && !_dbServiceName.empty()) {
+        deleteUserAllConn(userId);
+    }
+
+    //3.删除本次退出的会话及缓存，再根据剩余会话更新在线状态
     _sessionManager->deleteSession(sessionId);
-    //3.根据剩余会话同步用户在线状态
     if (!userId.empty()) {
         refreshStatus(userId);
     }
@@ -379,6 +426,37 @@ bool UserBusiness::isSessionValid(const std::string& sessionId, std::string& use
     //2.仅为有效会话查询归属；两次调用间若发生退出，异常交由 RPC 层封装，不返回空用户的有效会话
     userId = _sessionManager->getUserId(sessionId);
     return true;
+}
+
+void UserBusiness::deleteUserAllConn(const std::string& userId) {
+    //1.从服务发现维护的信道中选择一个可用的数据库服务节点
+    if (!_serviceChannels) {
+        throw chat2Data::Chat2DataException(chat2Data::ErrorCode::DB_RPC_ERROR);
+    }
+    const std::shared_ptr<brpc::Channel> channel = _serviceChannels->getNode(_dbServiceName);
+    if (!channel) {
+        throw chat2Data::Chat2DataException(chat2Data::ErrorCode::DB_RPC_ERROR);
+    }
+
+    //2.按用户 ID 一次清理该用户的全部连接，具体的连接和副表由数据库子服务管理
+    chat2Data::DatabaseService::DeleteUserAllConnRequest request;
+    request.set_request_id(chat2Data::Utils::uuid());
+    request.set_user_id(userId);
+    chat2Data::DatabaseService::DeleteUserAllConnResponse response;
+    brpc::Controller controller;
+    controller.set_timeout_ms(DB_RPC_TIMEOUT_MS);
+    // 超时时服务端可能还在清理，关闭自动重试，避免同时发出两次清理请求。
+    controller.set_max_retry(0);
+    chat2Data::DatabaseService::DatabaseService_Stub stub(channel.get());
+    stub.DeleteUserAllConn(&controller, &request, &response, nullptr);
+
+    //3.通信失败时无法确认清理结果。收到响应后还要检查数据库服务是否清理成功
+    if (controller.Failed()) {
+        throw chat2Data::Chat2DataException(chat2Data::ErrorCode::DB_RPC_ERROR);
+    }
+    if (response.error_code() != 0) {
+        throw chat2Data::Chat2DataException(static_cast<chat2Data::ErrorCode>(response.error_code()));
+    }
 }
 
 std::optional<UserInfo> UserBusiness::getUserById(const std::string& userId) {

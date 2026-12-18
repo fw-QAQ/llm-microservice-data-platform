@@ -25,12 +25,12 @@ class GatewayServer;
 
 /**
  * @brief 定义网关 HTTP 接口，并在服务器监听前集中完成路由绑定。
- * @details 实现健康检查、九个用户、十一个文件及五个数据库 HTTP 接口，AI 接口仍返回 HTTP 501。
+ * @details 实现健康检查、九个用户、十一个文件、五个数据库及六个 AI 接口。
  *          HTTP 接口仅校验字段结构，格式与长度由对应业务层校验。
- *          用户 RPC 超时为 5000 毫秒，文件和数据库 RPC 为 30000 毫秒，均不重试。
+ *          用户 RPC 超时为 5000 毫秒，文件、数据库和 AI RPC 为 30000 毫秒，均不重试。
  *          JSON 解析错误返回 HTTP 400、节点或通信故障返回 503、无效后端响应返回 500。
  *          HTTP 状态与 errorCode 独立设置，后端 RPC 业务失败使用 HTTP 200 并原样返回其错误码与描述。
- *          鉴权无效使用 HTTP 401 和 USER_SESSION_INVALID，不向客户端暴露密码或验证码正文。
+ *          鉴权无效使用 HTTP 401 和 USER_SESSION_INVALID，连接信息只在本人查询历史时返回。
  *          最小错误响应也无法序列化时抛出 std::runtime_error，由 httplib 返回 HTTP 500。
  */
 class GatewayServiceImpl {
@@ -42,6 +42,7 @@ public:
      * @param userServiceName 用户服务在信道管理器中的名称，构建器传入服务发现配置中的用户服务名。
      * @param fileServiceName 文件服务在信道管理器中的名称，默认为 FileService。
      * @param dbServiceName 数据库服务的注册名，默认 DataBaseService。
+     * @param aiServiceName 模型、会话及文件关联使用的 AI 服务名，默认 AiService。
      * @note 主函数须在构建组件前完成日志初始化。
      * @throws std::invalid_argument 组件为空，或服务名称为空、包含路径分隔符。
      * @details 静态目录使用可执行文件所在目录下的 www，无法解析完整路径时回退到 /www。
@@ -51,7 +52,8 @@ public:
                        std::shared_ptr<bitesvc::SvcWatcher> serviceWatcher,
                        const std::string& userServiceName = "userService",
                        const std::string& fileServiceName = "FileService",
-                       const std::string& dbServiceName = "DataBaseService");
+                       const std::string& dbServiceName = "DataBaseService",
+                       const std::string& aiServiceName = "AiService");
 
     // 路由回调保存 this 指针，禁止复制或移动接口对象，避免回调指向旧地址。
     GatewayServiceImpl(const GatewayServiceImpl&) = delete;
@@ -232,7 +234,8 @@ private:
      * @brief 关联文件与聊天会话：POST /api/file/chat/map。
      * @param request JSON：requestId、sessionId、fileId、chatSessionId。
      * @param response JSON 公共字段及约定结果；错误语义见类注释。
-     * @details JSON：requestId、errorCode、errorMsg；后端 AI 依赖未就绪时原样返回错误。
+     * @details 先检查文件，再绑定会话，最后维护 Excel 的快捷入口。最后一步失败可重提相同请求。
+     *          SQLite 只写会话表。RPC 失败沿用公共响应格式，不撤销已经保存的会话关联。
      */
     void mapFileToChat(const httplib::Request& request, httplib::Response& response) const;
 
@@ -312,50 +315,61 @@ private:
     void getConnectionStatus(const httplib::Request& request, httplib::Response& response) const;
 
     /**
+     * @brief 校验登录会话，再为本次模型或会话操作选取在线 AI 节点。
+     * @param requestId HTTP 请求 ID，鉴权和错误响应共用。
+     * @param sessionId 登录会话 ID，与聊天会话 ID 分开传递。
+     * @param userId 鉴权通过后写入用户服务确认的身份。
+     * @param response 鉴权或选取节点失败时写入错误响应，错误处理见类注释。
+     * @return 成功返回本次调用持有的信道，失败返回空指针，调用方立即结束请求。
+     */
+    std::shared_ptr<brpc::Channel> getAIChannel(const std::string& requestId, const std::string& sessionId,
+                                                std::string& userId, httplib::Response& response) const;
+
+    /**
      * @brief 获取支持的模型列表：POST /api/ai/models。
      * @param request JSON：requestId、sessionId；按文档使用 POST。
-     * @param response 当前阶段为 HTTP 501 文本占位响应。
+     * @param response 返回 JSON，错误处理见类注释。
      * @details JSON：公共响应字段及 result.modelList。
      */
-    void getModelList(const httplib::Request& request, httplib::Response& response) const;
+    void handleGetModels(const httplib::Request& request, httplib::Response& response) const;
 
     /**
      * @brief 新建模型聊天会话：POST /api/ai/session/create。
-     * @param request JSON：requestId、sessionId、modelName、title；首次创建时 title 可不填写。
-     * @param response 当前阶段为 HTTP 501 文本占位响应。
-     * @details JSON：公共响应字段及 result{chatSessionId,modelName}。
+     * @param request JSON：requestId、sessionId、modelName。sessionType 默认 excel，数据库重连信息为 JSON 字符串。
+     * @param response 返回 JSON，错误处理见类注释。
+     * @details JSON：公共响应字段及 result{chatSessionId,modelName}。兼容可选 title，标题由首条消息确定。
      */
-    void createChatSession(const httplib::Request& request, httplib::Response& response) const;
+    void handleCreateChatSession(const httplib::Request& request, httplib::Response& response) const;
 
     /**
      * @brief 获取聊天会话列表：POST /api/ai/chatSessionLists。
      * @param request JSON：requestId、sessionId；路由保留 chatSessionLists 的大小写。
-     * @param response 当前阶段为 HTTP 501 文本占位响应。
+     * @param response 返回 JSON，错误处理见类注释。
      * @details JSON：公共响应字段及 result.chatSessionLists。
      */
-    void getChatSessionList(const httplib::Request& request, httplib::Response& response) const;
+    void handleGetChatSessionLists(const httplib::Request& request, httplib::Response& response) const;
 
     /**
      * @brief 获取聊天会话历史消息：POST /api/ai/history。
      * @param request JSON：requestId、sessionId、chatSessionId。
-     * @param response 当前阶段为 HTTP 501 文本占位响应。
+     * @param response 返回 JSON，错误处理见类注释。
      * @details JSON：公共响应字段及 result{messageList,fileId,sessionType,dbConnectionInfo}。
      */
-    void getHistory(const httplib::Request& request, httplib::Response& response) const;
+    void handleGetHistory(const httplib::Request& request, httplib::Response& response) const;
 
     /**
      * @brief 删除聊天会话：POST /api/ai/delete。
      * @param request JSON：requestId、sessionId、chatSessionId。
-     * @param response 当前阶段为 HTTP 501 文本占位响应。
+     * @param response 返回 JSON，错误处理见类注释。
      * @details JSON：requestId、errorCode、errorMsg。
      */
-    void deleteChatSession(const httplib::Request& request, httplib::Response& response) const;
+    void handleDeleteChatSession(const httplib::Request& request, httplib::Response& response) const;
 
     /**
      * @brief 向模型发送流式消息：POST /api/ai/sendStreamMessage。
      * @param request JSON：requestId、sessionId、chatSessionId、chatType、message；可选 fileId/dbConnectId/dbType/tableName。
-     * @param response 当前阶段为 HTTP 501 文本占位响应。
-     * @details 后续使用 SSE：data 消息含 content/done/errorCode/errorMsg，以 data: [DONE] 结束。
+     * @param response 开流前返回公共 JSON 错误，开流后按原始字节转发 AI 服务的 SSE。
+     * @details 成功时由 AI 服务发送 [DONE]。网关连接或转发失败时只发送错误事件。
      */
     void sendStreamMessage(const httplib::Request& request, httplib::Response& response) const;
 
@@ -363,6 +377,7 @@ private:
     std::shared_ptr<bitesvc::SvcWatcher> _serviceWatcher;  // 持有服务发现对象，使其生命周期覆盖接口回调的使用期间。
     std::string _userServiceName;  // 用户 RPC 服务名称，与 main 的 user_service 配置保持一致。
     std::string _fileServiceName;  // 文件 RPC 服务名称，与 main 的 file_service 配置保持一致。
+    std::string _aiServiceName;  // 模型、会话和文件关联共用的 AI 服务名。
     std::string _dbServiceName;  // 从服务发现维护的数据库节点中选取 RPC 信道。
     std::string _exePath;  // 静态资源绝对目录：可执行文件同级的 www；路径解析失败时使用 /www。
 };

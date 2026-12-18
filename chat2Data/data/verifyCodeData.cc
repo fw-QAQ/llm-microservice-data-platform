@@ -4,6 +4,7 @@
 
 #include <bite_scaffold/json_util.h>
 #include <bite_scaffold/log.h>
+#include <sw/redis++/redis.h>
 
 #include "errorHandler.h"
 #include "verifyCodeData.h"

@@ -6,6 +6,11 @@
 
 #include "common.h"
 
+namespace odb { class database; }
+namespace sw {
+namespace redis { class Redis; }
+}
+
 namespace userService {
 
 // 业务字段由 UserBusiness 入口校验；数据接口接收已校验参数，按本项目统一写入的缓存格式读写。

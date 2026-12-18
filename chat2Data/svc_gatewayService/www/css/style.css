@@ -270,6 +270,118 @@ body {
     font-weight: 600;
 }
 
+/* 预览区域只占聊天页的一部分，分页布局随实际可用宽度变化。 */
+.pagination-container {
+    container-type: inline-size;
+    flex: none;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding-top: 14px;
+    color: #515967;
+    font-size: 13px;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+.pagination-container:empty, .pagination-compact {
+    display: none;
+}
+
+.pagination-pages, .pagination-numbers, .pagination-jump:not([hidden]) {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+}
+
+.pagination-container button, .pagination-jump input {
+    height: 32px;
+    border-radius: 6px;
+    font: inherit;
+    color: inherit;
+    text-align: center;
+}
+
+.pagination-container button {
+    display: grid;
+    place-items: center;
+    min-width: 32px;
+    padding: 0 6px;
+    background: transparent;
+    border: none;
+    cursor: pointer;
+    transition: background .15s;
+}
+
+.pagination-container button:disabled {
+    color: #b8bfcb;
+    cursor: not-allowed;
+}
+
+.pagination-container button:enabled:hover {
+    background: #edf2ff;
+    color: #305bdc;
+}
+
+.pagination-numbers button[aria-current="page"] {
+    background: #e8efff;
+    color: #2857d6;
+    font-weight: 600;
+    cursor: default;
+}
+
+.pagination-numbers span {
+    width: 24px;
+    text-align: center;
+    color: #808899;
+}
+
+.pagination-prev::before, .pagination-next::before {
+    content: "";
+    width: 7px;
+    height: 7px;
+    border-top: 1.7px solid;
+    border-right: 1.7px solid;
+    transform: rotate(-135deg);
+}
+
+.pagination-next::before {
+    transform: rotate(45deg);
+}
+
+.pagination-jump input {
+    width: 50px;
+    border: 1px solid #dce0e6;
+    appearance: textfield;
+    -moz-appearance: textfield;
+}
+
+.pagination-jump input::-webkit-inner-spin-button,
+.pagination-jump input::-webkit-outer-spin-button {
+    appearance: none;
+}
+
+.pagination-jump button {
+    color: #305bdc;
+    padding: 0 9px;
+}
+
+@container (max-width: 535px) {
+    .pagination-pages, .pagination-numbers { gap: 2px; }
+    .pagination-pages button { min-width: 28px; padding: 0 4px; }
+    .pagination-numbers span { width: 18px; }
+    .pagination-jump input { width: 42px; }
+    .pagination-jump button { padding: 0 5px; }
+}
+
+@container (max-width: 445px) {
+    .pagination-numbers { display: none; }
+    .pagination-compact { display: inline; }
+    .pagination-pages { gap: 4px; }
+}
+
 .excel-table-container {
     flex: 1;
     overflow: auto;
@@ -589,6 +701,67 @@ body {
     border-bottom-left-radius: 4px;
 }
 
+/* 邮件状态在历史记录和实时消息中使用相同的颜色。 */
+.message.assistant.email-success {
+    background: #ecfdf5;
+    border-color: #a7e4c5;
+    color: #116340;
+}
+
+.message.assistant.email-failure {
+    background: #fff1f2;
+    border-color: #fecdd3;
+    color: #ad2338;
+}
+
+.email-status {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    font-weight: 500;
+}
+
+.email-success .email-status::before {
+    content: '✓';
+    display: grid;
+    place-items: center;
+    width: 1.15rem;
+    height: 1.15rem;
+    flex: none;
+    border-radius: 50%;
+    background: #168356;
+    color: #fff;
+    font-size: 0.8rem;
+    font-weight: 700;
+}
+
+.message.reply-pending {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    padding: 17px 16px;
+}
+
+.reply-pending span {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: #6673ce;
+    animation: reply-bounce 1.2s ease-in-out infinite;
+}
+
+.reply-pending span:nth-child(2) { animation-delay: 0.15s; }
+.reply-pending span:nth-child(3) { animation-delay: 0.30s; }
+
+@keyframes reply-bounce {
+    0%, 40%, 100% { transform: translateY(0); opacity: 0.5; }
+    20% { transform: translateY(-5px); opacity: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .reply-pending span { animation: none; }
+}
+
 .message-content {
     margin-bottom: 0.5rem;
 }
@@ -639,6 +812,68 @@ body {
     border-radius: 4px;
     background: white;
     color: #333;
+}
+
+/* 根据实际选中项设置图标，模型列表重新加载或切换时自动更新。 */
+.model-select:has(option[value^="deepseek"]:checked),
+.model-select option[value^="deepseek"],
+.history-model[data-model^="deepseek"] {
+    --model-logo: url('../images/models/deepseek-color.svg');
+}
+
+.model-select:has(option[value^="gpt"]:checked),
+.model-select option[value^="gpt"],
+.history-model[data-model^="gpt"] {
+    --model-logo: url('../images/models/openai.svg');
+}
+
+.model-select:has(option[value^="qwen"]:checked),
+.model-select option[value^="qwen"],
+.history-model[data-model^="qwen"] {
+    --model-logo: url('../images/models/qwen-color.svg');
+}
+
+/* 本地 Qwen 使用 Ollama 图标，与云端 Qwen 区分。 */
+.model-select:has(option[value="qwen2.5:7b"]:checked),
+.model-select option[value="qwen2.5:7b"],
+.history-model[data-model="qwen2.5:7b"] {
+    --model-logo: url('../images/models/ollama.svg');
+}
+
+.model-select:has(option:checked) {
+    padding-left: 36px;
+    background-image: var(--model-logo, none);
+    background-position: 10px center;
+    background-repeat: no-repeat;
+    background-size: 18px 18px;
+}
+
+/* 支持自定义原生选择框的浏览器也在展开列表里显示图标。 */
+@supports (appearance: base-select) {
+    .model-select, .model-select::picker(select) {
+        appearance: base-select;
+    }
+
+    .model-select::picker(select) {
+        border: 1px solid #e1e5e9;
+        border-radius: 8px;
+        padding: 4px;
+    }
+
+    .model-select option {
+        padding: 8px;
+        border-radius: 4px;
+        gap: 8px;
+    }
+
+    .model-select option::before {
+        content: '';
+        width: 18px;
+        height: 18px;
+        background: var(--model-logo, none) center / contain no-repeat;
+    }
+
+    .model-select option::checkmark { order: 1; margin-left: auto; }
 }
 
 .input-area {
@@ -811,90 +1046,292 @@ body {
     border-color: #dc3545;
 }
 
-/* 历史会话页面 */
+/* 历史会话按活跃日期分组。工具栏留在顶部，长列表在卡片内滚动。 */
 .history-container {
-    height: 100%;
-    background: white;
-    border-radius: 12px;
-    padding: 2rem;
-    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.05);
+    container-type: inline-size;
     display: flex;
     flex-direction: column;
-    overflow: hidden;
+    height: 100%;
+    padding: 0 clamp(16px, 3vw, 44px);
+    border-radius: 12px;
+    background: #fff;
+    box-shadow: 0 2px 10px rgb(31 35 41 / 5%);
+    color: #1f2329;
 }
 
-.history-container h2 {
-    margin-bottom: 1.5rem;
-    color: #333;
-    flex-shrink: 0;
+.history-toolbar, .sessions-list {
+    width: min(100%, 1120px);
+    margin: 0 auto;
+}
+
+.history-toolbar, .history-toolbar h2, .history-filter, .history-search,
+.session-item, .session-open, .history-meta {
+    display: flex;
+    align-items: center;
+}
+
+.history-toolbar {
+    flex-wrap: wrap;
+    gap: 14px;
+    padding: 26px 0 22px;
+    border-bottom: 1px solid #e9ebef;
+}
+
+.history-toolbar h2 {
+    margin-right: auto;
+    gap: 10px;
+    font-size: 21px;
+    font-weight: 600;
+}
+
+#history-count:not(:empty) {
+    padding: 0 8px;
+    border-radius: 12px;
+    background: #eef2ff;
+    color: #4664cf;
+    font-size: 13px;
+    line-height: 22px;
+}
+
+.history-container button {
+    border: 0;
+    font: inherit;
+    color: inherit;
+    background: transparent;
+    cursor: pointer;
+}
+
+.history-filter {
+    padding: 3px;
+    border-radius: 8px;
+    background: #f2f3f5;
+    color: #555e70;
+    font-size: 13px;
+}
+
+.history-filter button {
+    padding: 0 13px;
+    height: 30px;
+    border-radius: 6px;
+    white-space: nowrap;
+}
+
+.history-filter button:hover, .session-open:hover .history-title {
+    color: #305bdc;
+}
+
+.history-filter [aria-pressed="true"] {
+    background: white;
+    box-shadow: 0 1px 4px rgb(31 35 41 / 12%);
+    color: #305bdc;
+    font-weight: 600;
+}
+
+.history-container svg {
+    width: 18px;
+    height: 18px;
+    flex: none;
+    stroke: currentColor;
+    fill: none;
+    stroke-width: 1.8;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+}
+
+.history-search {
+    gap: 8px;
+    width: 245px;
+    height: 36px;
+    padding: 0 11px;
+    border: 1px solid #dce0e6;
+    border-radius: 8px;
+    color: #848b99;
+}
+
+.history-search input {
+    width: 100%;
+    min-width: 0;
+    font: inherit;
+    font-size: 14px;
+    border: 0;
+    outline: 0;
+    color: #1f2329;
+}
+
+.history-search:focus-within, .pagination-jump input:focus {
+    border-color: #5477ed;
+    box-shadow: 0 0 0 3px #edf2ff;
+    outline: none;
 }
 
 .sessions-list {
-    display: flex;
-    flex-direction: column;
-    gap: 1rem;
     flex: 1;
     overflow-y: auto;
-    overflow-x: hidden;
-    padding-right: 0.5rem;
-    /* 优化滚动条样式 */
+    padding-bottom: 24px;
     scrollbar-width: thin;
-    scrollbar-color: #667eea #e1e5e9;
+    scrollbar-color: #d2d6df transparent;
 }
 
-/* Webkit浏览器滚动条样式（Chrome, Safari, Edge） */
-.sessions-list::-webkit-scrollbar {
-    width: 8px;
-}
-
-.sessions-list::-webkit-scrollbar-track {
-    background: #e1e5e9;
-    border-radius: 4px;
-}
-
-.sessions-list::-webkit-scrollbar-thumb {
-    background: #667eea;
-    border-radius: 4px;
-}
-
-.sessions-list::-webkit-scrollbar-thumb:hover {
-    background: #5a6fd8;
+.sessions-list h3 {
+    margin: 22px 0 6px;
+    font-size: 13px;
+    font-weight: 500;
+    color: #707786;
 }
 
 .session-item {
-    background: #f8f9fa;
-    border: 1px solid #e1e5e9;
+    gap: 16px;
+    border-radius: 10px;
+    padding: 0 12px;
+    transition: background .15s;
+}
+
+.session-item + .session-item {
+    position: relative;
+}
+
+.session-item + .session-item::before {
+    content: "";
+    position: absolute;
+    inset: 0 12px auto;
+    height: 1px;
+    background: #eff1f5;
+}
+
+.session-item:hover, .session-item:focus-within {
+    background: #f5f7fc;
+}
+
+.session-open {
+    min-width: 0;
+    flex: 1;
+    gap: 14px;
+    text-align: left;
+    padding: 15px 0;
     border-radius: 8px;
-    padding: 1rem;
-    cursor: pointer;
-    transition: all 0.3s ease;
 }
 
-.session-item:hover {
-    background: #e9ecef;
-    border-color: #667eea;
+.history-icon, .history-container .session-delete {
+    display: grid;
+    place-items: center;
+    flex: none;
+    border-radius: 10px;
+    width: 42px;
+    height: 42px;
 }
 
-.session-header {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    margin-bottom: 0.5rem;
+.history-icon {
+    background: #e6f8f1;
+    color: #109669;
 }
 
-.session-model {
+.history-icon svg {
+    width: 23px;
+    height: 23px;
+}
+
+.session-item[data-type="database"] .history-icon {
+    background: #eaf1ff;
+    color: #386be9;
+}
+
+.session-item[data-type="database"] .history-excel,
+.session-item[data-type="excel"] .history-db, .history-model:empty {
+    display: none;
+}
+
+.history-detail {
+    flex: 1;
+    min-width: 0;
+}
+
+.history-title, .history-model {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.history-title {
+    display: block;
     font-weight: 600;
-    color: #667eea;
+    font-size: 15px;
 }
 
-.session-time {
-    font-size: 0.9rem;
-    color: #6c757d;
+.history-meta, .history-time {
+    color: #707887;
+    font-size: 13px;
+    white-space: nowrap;
 }
 
-.session-preview {
-    color: #6c757d;
-    font-size: 0.9rem;
+.history-meta {
+    margin-top: 4px;
+    gap: 10px;
+}
+
+.history-model {
+    display: block;
+    border-inline: 1px solid #dce0e6;
+    padding-inline: 10px;
+    line-height: 14px;
+}
+
+.history-model::before {
+    display: inline-block;
+    content: "";
+    width: 14px;
+    height: 14px;
+    margin-right: 5px;
+    vertical-align: -2px;
+    background: var(--model-logo) center / contain no-repeat;
+}
+
+.history-container .session-delete {
+    width: 34px;
+    height: 34px;
+    border-radius: 7px;
+    color: #868e9e;
+}
+
+.history-container .session-delete:is(:hover, :focus-visible) {
+    background: #ffebe9;
+    color: #d43838;
+}
+
+.history-container button:focus-visible, .pagination-container button:focus-visible {
+    outline: 2px solid #4671ec;
+    outline-offset: 2px;
+}
+
+.history-empty {
+    padding: 80px 0;
+    text-align: center;
+    color: #707887;
+    font-size: 14px;
+}
+
+@container (max-width: 685px) {
+    .history-toolbar { gap: 12px; padding: 18px 0; }
+    .history-filter { order: 1; }
+    .history-search { width: min(52%, 245px); }
+    .session-item { padding: 0 4px; gap: 6px; }
+    .session-open { gap: 10px; }
+}
+
+@container (max-width: 495px) {
+    .history-toolbar h2 { width: 100%; }
+    .history-search { width: 100%; }
+    .history-filter { width: 100%; }
+    .history-filter button { flex: 1; padding: 0 6px; }
+    .session-open {
+        display: grid;
+        grid-template-columns: auto minmax(0, 1fr);
+        gap: 4px 10px;
+    }
+    .history-icon { width: 34px; height: 34px; }
+    .history-time { grid-column: 2; }
+    .history-meta, .history-time { font-size: 12px; gap: 6px; }
+    .history-model { border-left: 0; padding-inline: 0 6px; }
+    .history-type { display: none; }
 }
 
 /* 个人中心页面 */
@@ -1119,13 +1556,24 @@ body {
     .nav-menu {
         display: flex;
         justify-content: space-around;
+        overflow-x: auto;
     }
     
+    /* 窄屏导航缩小间距，避免历史会话入口被推到屏幕外。 */
     .nav-item {
-        flex: 1;
+        flex: 1 0 auto;
+        flex-direction: column;
+        gap: 5px;
+        padding: 8px 4px;
+        font-size: 12px;
+        white-space: nowrap;
         justify-content: center;
         border-left: none;
         border-bottom: 4px solid transparent;
+    }
+
+    .nav-item i {
+        font-size: 16px;
     }
     
     .nav-item.active {
@@ -2449,7 +2897,7 @@ body {
     margin: 20px 0;
 }
 
-/* 只用于文件删除确认框，不改变现有按钮或页面布局。 */
+/* 文件和会话共用的删除确认框。 */
 .file-delete-dialog {
     position: fixed;
     inset: 0;

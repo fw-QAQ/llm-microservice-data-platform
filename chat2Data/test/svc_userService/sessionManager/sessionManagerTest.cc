@@ -99,23 +99,32 @@ TEST_F(SessionManagerTest, DeleteIsIdempotentAndClearsOrphanedCache) {
     EXPECT_FALSE(_data->getSessionByIdFromCache(orphan._sessionId));
 }
 
-// 验证先删 DB，DB 失败时保留缓存；DB 成功而 Redis 失败时报告部分提交。
-TEST_F(SessionManagerTest, ReportsDatabaseAndInvalidationFailuresSeparately) {
-    const auto id = create(makeOnlineUser()._userId);
+// 验证第一次删缓存和删除数据库记录分别失败时的会话状态，依赖恢复后可重新退出。
+TEST_F(SessionManagerTest, CanRetryAfterCacheOrDatabaseDeletionFails) {
+    //1.先让会话进入缓存。第一次删缓存失败时，不应继续删除数据库记录。
+    const std::string id = create(makeOnlineUser()._userId);
     ASSERT_TRUE(_manager->isSessionValid(id));
+    ASSERT_TRUE(_data->getSessionByIdFromCache(id));
+    SessionManager badRedis(
+        std::make_shared<SessionData>(_database, biteredis::RedisFactory::create(badRedisSettings())),
+        _users);
+    expectError([&] { badRedis.deleteSession(id); }, ErrorCode::USER_REDIS_ERROR);
+    EXPECT_TRUE(_data->getSessionById(id));
+    EXPECT_TRUE(_data->getSessionByIdFromCache(id));
+
+    //2.缓存已删除但数据库不可用时，原会话仍能由正常的管理器查到并回填。
     SessionManager badMysql(
         std::make_shared<SessionData>(biteodb::DBFactory::mysql(badMysqlSettings()), _redis),
         _users);
     expectError([&] { badMysql.deleteSession(id); }, ErrorCode::USER_MYSQL_ERROR);
     EXPECT_TRUE(_data->getSessionById(id));
+    EXPECT_FALSE(_data->getSessionByIdFromCache(id));
+    ASSERT_TRUE(_manager->isSessionValid(id));
     EXPECT_TRUE(_data->getSessionByIdFromCache(id));
-    SessionManager badRedis(
-        std::make_shared<SessionData>(_database, biteredis::RedisFactory::create(badRedisSettings())),
-        _users);
-    expectError([&] { badRedis.deleteSession(id); }, ErrorCode::USER_CACHE_INVALIDATION_ERROR);
+
+    //3.重试退出后，数据库和缓存中都不再保留该会话。
+    EXPECT_TRUE(_manager->deleteSession(id));
     EXPECT_FALSE(_data->getSessionById(id));
-    EXPECT_TRUE(_data->getSessionByIdFromCache(id));
-    EXPECT_FALSE(_manager->deleteSession(id));
     EXPECT_FALSE(_data->getSessionByIdFromCache(id));
 }
 

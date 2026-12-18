@@ -434,7 +434,9 @@ protected:
     std::unique_ptr<httplib::Client> _client;  // HTTP 请求客户端。
 };
 
+// 静态资源挂载后，健康检查和业务路由仍应按各自的协议响应。
 TEST_F(GatewayStaticFilesTest, ServesStaticFilesFromRootAndPreservesOtherRoutes) {
+    //1.读取测试页面，确认静态文件和健康检查可以同时访问。
     const auto resource = _client->Get("/" + _filename);
     ASSERT_TRUE(resource);
     EXPECT_EQ(resource->status, 200);
@@ -442,11 +444,12 @@ TEST_F(GatewayStaticFilesTest, ServesStaticFilesFromRootAndPreservesOtherRoutes)
     const auto health = _client->Get("/health");
     ASSERT_TRUE(health);
     EXPECT_EQ(health->status, 200);
-    for (const auto& path : {"/api/file/upload/info", "/api/db/connect", "/api/ai/models"}) {
+
+    //2.三个业务接口都应拒绝缺少请求 ID 的空对象。
+    for (const std::string& path : {"/api/file/upload/info", "/api/db/connect", "/api/ai/models"}) {
         const auto response = _client->Post(path, "{}", "application/json");
         ASSERT_TRUE(response);
-        // 文件和数据库接口已接入，空请求返回 400，AI 接口仍保留占位响应。
-        EXPECT_EQ(response->status, std::string(path) == "/api/ai/models" ? 501 : 400);
+        EXPECT_EQ(response->status, 400);
     }
 }
 

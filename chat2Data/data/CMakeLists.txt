@@ -94,7 +94,7 @@ foreach(entity ${ENTITY_NAMES})
         # 实体头文件或公共状态枚举发生变化时，重新生成 ODB 代码与 SQL。
         DEPENDS
             "${CMAKE_CURRENT_SOURCE_DIR}/${entity}.h"
-            "${CMAKE_CURRENT_SOURCE_DIR}/../common/userStatus.h"
+            "${CMAKE_CURRENT_SOURCE_DIR}/../svc_userService/common.h"
             ${ENTITY_SCHEMA_DEPENDENCIES}
 
         # COMMENT 是构建时显示的提示；VERBATIM 保证带空格的路径作为完整参数传递。

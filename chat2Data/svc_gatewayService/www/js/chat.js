@@ -113,11 +113,10 @@ function displayMessage(message, role) {
     const messageContent = document.createElement('div');
     messageContent.className = 'message-content';
     
-    if (role === 'assistant') {
-        // 对模型回复使用Markdown解析
-        messageContent.innerHTML = `<div class="markdown-content">${parseMarkdown(message)}</div>`;
-    } else {
+    if (role !== 'assistant') {
         messageContent.textContent = message;
+    } else if (!renderEmailStatus(messageEl, messageContent, message)) {
+        messageContent.innerHTML = `<div class="markdown-content">${parseMarkdown(message)}</div>`;
     }
     
     const messageTime = document.createElement('div');
@@ -131,6 +130,38 @@ function displayMessage(message, role) {
     
     // 滚动到底部
     scrollToBottom(chatMessages);
+}
+
+// 每次发送只在当前对话框添加一个临时气泡，不写入聊天历史。
+function showReplyPending(messages) {
+    if (!messages) return;
+    const bubble = document.createElement('div');
+    bubble.className = 'message assistant reply-pending';
+    bubble.setAttribute('role', 'status');
+    bubble.setAttribute('aria-label', '正在等待回复');
+    bubble.innerHTML = '<span></span><span></span><span></span>';
+    messages.appendChild(bubble);
+    scrollToBottom(messages);
+    return bubble;
+}
+
+// 实时消息和历史记录共用邮件状态。收到完整结果后再显示成功或失败，避免把开头标签当作成功。
+function renderEmailStatus(message, body, content) {
+    const start = content.indexOf('<EMAIL_START>');
+    if (start === -1) return false;
+
+    const prefix = content.slice(0, start).trim();
+    const result = content.slice(start).match(/^<EMAIL_START>(邮件发送成功|邮件发送失败)([\s\S]*?)<EMAIL_END>/);
+    body.textContent = prefix;
+    if (result) {
+        const success = result[1] === '邮件发送成功';
+        message.classList.add(success ? 'email-success' : 'email-failure');
+        const status = document.createElement('div');
+        status.className = 'email-status';
+        status.textContent = result[1] + result[2];
+        body.appendChild(status);
+    }
+    return true;
 }
 
 // 显示流式消息（支持真正的流式追加）- 严格按照提示词标签格式解析
@@ -160,7 +191,6 @@ function displayStreamingMessage(messageId, content) {
     console.log(`  - hasFileId: ${hasFileId}`);
     console.log(`  - hasTitleTag: ${hasTitleTag}`);
     console.log(`  - isAlreadyInParsedMode: ${isAlreadyInParsedMode}`);
-    console.log(`  - currentSession:`, APP_STATE.currentSession);
     if (APP_STATE.currentSession) {
         console.log(`  - currentSession.fileId:`, APP_STATE.currentSession.fileId);
     }
@@ -176,77 +206,12 @@ function displayStreamingMessage(messageId, content) {
     // 对于模型对话：只有当 hasFileId && hasTitleTag 时，才按标签解析
     const shouldParseByTag = isDatabaseChat ? hasTitleTag : (hasFileId && hasTitleTag);
     
-    // 【修复问题2】只有在未进入解析模式且不应该解析标签时，才进入原样显示模式
-    if (!shouldParseByTag && !isAlreadyInParsedMode) {
+    // 邮件回执独立显示，其他消息仍按原来的标题标签决定是否进入分析模式。
+    if (content.includes('<EMAIL_START>') || (!shouldParseByTag && !isAlreadyInParsedMode)) {
         const reason = isDatabaseChat 
             ? (hasTitleTag ? '' : '模型回复未解析到TITLE_START')
             : (!hasFileId ? '会话未关联文件' : '模型回复未解析到TITLE_START');
         console.log(`[displayStreamingMessage] ${reason}，原样显示回复内容，不进行标签解析`);
-        
-        // 【修复问题2】在原样显示模式中也检查EMAIL_START标签
-        const hasEmailStart = content.includes('<EMAIL_START>');
-        if (hasEmailStart) {
-            console.log('[displayStreamingMessage] 原样显示模式中检测到邮件发送功能');
-
-            let messageEl = document.getElementById(`message-${messageId}`);
-
-            if (!messageEl) {
-                if (!chatMessages) {
-                    console.error(`[displayStreamingMessage] 找不到消息容器: ${chatMessagesId}`);
-                    return;
-                }
-                messageEl = document.createElement('div');
-                messageEl.id = `message-${messageId}`;
-                messageEl.className = 'message assistant';
-
-                const messageContent = document.createElement('div');
-                messageContent.className = 'message-content';
-
-                const messageTime = document.createElement('div');
-                messageTime.className = 'message-time';
-                messageTime.textContent = formatTime(Date.now());
-
-                messageEl.appendChild(messageContent);
-                messageEl.appendChild(messageTime);
-                chatMessages.appendChild(messageEl);
-            }
-
-            // 移除EMAIL标签
-            const contentWithoutEmail = content.replace(/<EMAIL_START>[\s\S]*?<EMAIL_END>/g, '').trim();
-
-            // 显示邮件内容，并保留原始模型回复（去掉邮件标签后的内容）
-            const messageContent = messageEl.querySelector('.message-content');
-            if (messageContent) {
-                const htmlBlocks = [];
-
-                if (contentWithoutEmail) {
-                    // 如果移除EMAIL标签后还有其他内容，先显示它们
-                    const escapedContent = contentWithoutEmail
-                        .replace(/&/g, '&amp;')
-                        .replace(/</g, '&lt;')
-                        .replace(/>/g, '&gt;')
-                        .replace(/\\n/g, '<br>');
-                    htmlBlocks.push(`<div class="markdown-content">${escapedContent}</div>`);
-                }
-
-                // 添加固定的邮件发送成功提示（不显示邮件内容）
-                htmlBlocks.push(`
-                    <div class="email-success" style="padding: 15px; background: #f0fdf4; border-left: 4px solid #22c55e; border-radius: 8px; margin-top: 10px; color: #166534; font-size: 15px;">
-                        邮件发送成功，请注意查收
-                    </div>
-                `);
-
-                messageContent.innerHTML = htmlBlocks.join('');
-            }
-
-            // 滚动到底部
-            if (chatMessages) {
-                scrollToBottom(chatMessages);
-            }
-            return; // 直接返回，不执行后续的标签解析
-        }
-        
-        let messageEl = document.getElementById(`message-${messageId}`);
         
         if (!messageEl) {
             if (!chatMessages) {
@@ -271,7 +236,7 @@ function displayStreamingMessage(messageId, content) {
         
         // 原样显示内容（HTML转义，保留换行）
         const messageContent = messageEl.querySelector('.message-content');
-        if (messageContent) {
+        if (messageContent && !renderEmailStatus(messageEl, messageContent, content)) {
             const escapedContent = content
                 .replace(/&/g, '&amp;')
                 .replace(/</g, '&lt;')
@@ -290,143 +255,12 @@ function displayStreamingMessage(messageId, content) {
         return; // 直接返回，不执行后续的标签解析
     }
     
-    // 【修复问题1】检查是否是邮件发送功能 - 但只在非标签解析模式下检查
-    // 如果已经进入标签解析模式（shouldParseByTag为true），则不应该显示邮件动画
-    // 因为标签解析模式已经有自己的显示逻辑，不应该被邮件功能干扰
-    // 邮件功能应该只在原样显示模式下使用
-    // 注意：EMAIL_START检查已经在原样显示模式分支中处理，这里不需要再检查
-    
-        // 检查是否已经处于标签解析模式（通过检查消息元素是否已有解析结构来判断）
-    // 注意：messageEl 已在上面定义，这里不需要重新获取
-    const isAlreadyParsing = messageEl && messageEl.querySelector('.analysis-title-container');
-    
-    if (isAlreadyParsing) {
-        // 如果已经进入标签解析模式，直接跳过EMAIL_START检查，继续执行标签解析逻辑
-        console.log('[displayStreamingMessage] 已进入标签解析模式，跳过EMAIL_START检查');
-    } else {
-        // 只有在还没有进入标签解析模式时，才检查EMAIL_START（作为单独的邮件发送功能）
-        const hasEmailStart = content.includes('<EMAIL_START>');
-        const hasEmailEnd = content.includes('<EMAIL_END>');
-        
-        if (hasEmailStart && !hasTitleTag) {
-            // 只有在没有TITLE_START标签的情况下，才作为独立的邮件功能处理
-            console.log('[displayStreamingMessage] 检测到邮件发送功能（非标签解析模式）');
-
-            if (!messageEl) {
-                if (!chatMessages) {
-                    console.error(`[displayStreamingMessage] 找不到消息容器: ${chatMessagesId}`);
-                    return;
-                }
-                messageEl = document.createElement('div');
-                messageEl.id = `message-${messageId}`;
-                messageEl.className = 'message assistant';
-
-                const messageContent = document.createElement('div');
-                messageContent.className = 'message-content';
-
-                const messageTime = document.createElement('div');
-                messageTime.className = 'message-time';
-                messageTime.textContent = formatTime(Date.now());
-
-                messageEl.appendChild(messageContent);
-                messageEl.appendChild(messageTime);
-                chatMessages.appendChild(messageEl);
-            }
-
-            // 移除EMAIL标签
-            const contentWithoutEmail = content.replace(/<EMAIL_START>[\s\S]*?<EMAIL_END>/g, '').trim();
-
-            // 显示邮件内容，并保留原始模型回复（去掉邮件标签后的内容）
-            const messageContent = messageEl.querySelector('.message-content');
-            if (messageContent) {
-                const htmlBlocks = [];
-
-                if (contentWithoutEmail) {
-                    // 如果移除EMAIL标签后还有其他内容，先显示它们
-                    const escapedContent = contentWithoutEmail
-                        .replace(/&/g, '&amp;')
-                        .replace(/</g, '&lt;')
-                        .replace(/>/g, '&gt;')
-                        .replace(/\\n/g, '<br>');
-                    htmlBlocks.push(`<div class="markdown-content">${escapedContent}</div>`);
-                }
-
-                // 添加固定的邮件发送成功提示（不显示邮件内容）
-                htmlBlocks.push(`
-                    <div class="email-success" style="padding: 15px; background: #f0fdf4; border-left: 4px solid #22c55e; border-radius: 8px; margin-top: 10px; color: #166534; font-size: 15px;">
-                        邮件发送成功，请注意查收
-                    </div>
-                `);
-
-                messageContent.innerHTML = htmlBlocks.join('');
-            }
-
-            // 滚动到底部
-            if (chatMessages) {
-                scrollToBottom(chatMessages);
-            }
-            return; // 直接返回，不执行后续的分析、SQL、总结等步骤
-        }
-    }
-    
     // 检查是否包含关键标签（hasTitleTag已在上面声明，这里只声明其他标签）
     const hasTasksTag = content.includes('<TASKS_START>');
     const hasAnalysisTag = content.includes('<ANALYSIS_START>');
     const hasSQLTag = content.includes('<SQL_START>');
     const hasChartDataTag = content.includes('<CHART_DATA>');
     
-    // 【修复】在进入标签解析模式之前，先过滤掉EMAIL标签（EMAIL是独立功能，不属于标签解析体系）
-    // 如果内容中包含EMAIL_START标签，需要移除标签并显示固定提示
-    const hasEmailTagInContent = content.includes('<EMAIL_START>');
-    if (hasEmailTagInContent) {
-        console.log('[displayStreamingMessage] 检测到EMAIL标签，移除标签并显示固定提示');
-
-        // 从content中移除所有EMAIL标签
-        content = content.replace(/<EMAIL_START>[\s\S]*?<EMAIL_END>/g, '').trim();
-        console.log('[displayStreamingMessage] 移除EMAIL标签后的content:', content);
-
-        // 获取或创建messageEl
-        if (!messageEl) {
-            messageEl = document.getElementById(`message-${messageId}`);
-        }
-
-        if (messageEl) {
-            const messageContent = messageEl.querySelector('.message-content');
-            if (messageContent) {
-                // 构建HTML：原始内容（如果有）+ 固定邮件提示
-                const htmlBlocks = [];
-
-                if (content) {
-                    // 如果移除EMAIL标签后还有其他内容，先显示它们
-                    const escapedContent = content
-                        .replace(/&/g, '&amp;')
-                        .replace(/</g, '&lt;')
-                        .replace(/>/g, '&gt;')
-                        .replace(/\\n/g, '<br>');
-                    htmlBlocks.push(`<div class="markdown-content">${escapedContent}</div>`);
-                }
-
-                // 添加固定的邮件发送成功提示
-                htmlBlocks.push(`
-                    <div class="email-success" style="padding: 15px; background: #f0fdf4; border-left: 4px solid #22c55e; border-radius: 8px; margin-top: 10px; color: #166534; font-size: 15px;">
-                        邮件发送成功，请注意查收
-                    </div>
-                `);
-
-                messageContent.innerHTML = htmlBlocks.join('');
-            }
-
-            // 滚动到底部
-            if (chatMessages) {
-                scrollToBottom(chatMessages);
-            }
-        }
-
-        // 【重要】直接返回，不进入标签解析模式
-        console.log('[displayStreamingMessage] EMAIL标签已处理，直接返回');
-        return;
-    }
-
     console.log(`[displayStreamingMessage] ✓✓✓ 进入标签解析模式`);
     console.log(`[displayStreamingMessage] 标签检测结果:`);
     console.log(`  - TITLE_START: ${hasTitleTag}`);
@@ -1618,6 +1452,7 @@ window.sendMessage = async function() {
         return;
     }
     sendBtn.disabled = true;
+    let pendingReply;
     
     try {
         // 再次确认会话对象完整（防止在检查后、执行前被修改）
@@ -1673,6 +1508,7 @@ window.sendMessage = async function() {
         console.log('发送消息的chatType:', chatType, ', currentFileId:', currentFileId);
         
         // 发送消息到模型
+        pendingReply = showReplyPending(document.getElementById('chat-messages'));
         await ModelAPI.sendMessage(
             APP_STATE.currentSession.id,
             message,
@@ -1683,6 +1519,7 @@ window.sendMessage = async function() {
             null,  // Excel场景不使用tableName
             // onChunk回调
             (chunk) => {
+                if (!streamContent) pendingReply?.remove();
                 streamContent += chunk;
                 console.log('[onChunk] 收到chunk，长度:', chunk.length, '累计长度:', streamContent.length);
                 
@@ -1969,6 +1806,7 @@ window.sendMessage = async function() {
             showMessage('消息发送失败: ' + errorMessage, 'error');
         }
     } finally {
+        pendingReply?.remove();
         // 重新启用发送按钮
         sendBtn.disabled = false;
     }
@@ -2221,7 +2059,6 @@ window.createNewSession = async function() {
             }
             
             console.log('========== 新会话已创建 ==========');
-            console.log('当前会话状态:', APP_STATE.currentSession);
             console.log('会话ID:', APP_STATE.currentSession.id);
             console.log('会话fileId:', APP_STATE.currentSession.fileId);
             console.log('新会话不继承之前的文件关联');

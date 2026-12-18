@@ -128,7 +128,8 @@ window.renderChart = function(chartData, containerId, _retried) {
     
     // 如果是多表结果（来自 executeModificationSQL 的多表临时表），优先按 Excel 形式渲染
     const tables = data && Array.isArray(data.tables) ? data.tables : null;
-    if (tables && tables.length > 0) {
+    if (tables && tables.length > 0 &&
+        (tables.length > 1 || !data.columns || !data.rows || chartType === 'Table')) {
         console.log('检测到多表结果，按 Excel 形式渲染，多表数量:', tables.length);
         if (typeof renderMultiTableExcelView === 'function') {
             renderMultiTableExcelView(data, container);
@@ -145,8 +146,22 @@ window.renderChart = function(chartData, containerId, _retried) {
         return;
     }
 
-    // 显示总结文本
-    if (summary) {
+    // 数值卡片只能显示一个值，多行或多列时用表格保留完整的查询结果。
+    const useTable = chartType === 'NumberDisplay' && (data.columns.length !== 1 || data.rows.length !== 1);
+    const isPie = chartType === 'PieChart' || chartType === 'DonutChart';
+    if (useTable || isPie) {
+        // 历史消息给外层容器设置了固定最小宽度，窄面板中必须允许它收缩。
+        container.style.minWidth = '0';
+        container.style.minHeight = '0';
+        container.style.height = 'auto';
+    }
+    if (useTable) {
+        renderTable(data, container);
+        return;
+    }
+
+    // 分析面板已经展示过总结，饼图上方无需再重复一遍。
+    if (summary && !(isPie && container.closest('.analysis-result-panel')?.querySelector('.summary-section'))) {
         const summaryDiv = document.createElement('div');
         summaryDiv.className = 'chart-summary';
         summaryDiv.style.cssText = 'margin: 10px 0; padding: 10px; background: #f0f9ff; border-left: 3px solid #0ea5e9; border-radius: 4px;';
@@ -157,6 +172,13 @@ window.renderChart = function(chartData, containerId, _retried) {
     // 创建图表容器
     const chartDiv = document.createElement('div');
     chartDiv.id = `chart-${Date.now()}`;
+    // 饼图直接按可用宽度布局，避免把含内边距的外层宽度写回画布。
+    if (isPie) {
+        chartDiv.style.cssText = 'width: 100%; height: 420px;';
+        container.appendChild(chartDiv);
+        renderPieChart(data, chartConfig, chartDiv, chartType === 'DonutChart');
+        return;
+    }
     // 【修复】确保图表容器有足够的宽度和高度
     // 先添加到DOM，然后获取实际尺寸
     chartDiv.style.cssText = 'width: 100%; min-width: 600px; height: 500px; min-height: 500px; margin: 20px 0; box-sizing: border-box;';
@@ -184,10 +206,6 @@ window.renderChart = function(chartData, containerId, _retried) {
             case 'LineChart':
             case 'AreaChart':
                 renderLineChart(data, chartConfig, chartDiv, chartType === 'AreaChart');
-                break;
-            case 'PieChart':
-            case 'DonutChart':
-                renderPieChart(data, chartConfig, chartDiv, chartType === 'DonutChart');
                 break;
             case 'ScatterChart':
                 renderScatterChart(data, chartConfig, chartDiv);
@@ -387,7 +405,7 @@ function renderTable(data, container) {
     // 表头
     html += '<thead><tr style="background: #f3f4f6;">';
     columns.forEach(col => {
-        html += `<th style="padding: 12px; text-align: left; border: 1px solid #e5e7eb;">${col}</th>`;
+        html += `<th style="padding: 12px; text-align: left; border: 1px solid #e5e7eb;">${escapeHTML(String(col))}</th>`;
     });
     html += '</tr></thead>';
     
@@ -409,7 +427,7 @@ function renderTable(data, container) {
             }
             // 根据列类型判断是否为 BLOB 类型，如果是则进行 base64 解码
             const displayValue = (isBlobType(colType) && cellStr) ? decodeBase64ToHex(cellStr) : cellStr;
-            html += `<td style="padding: 12px; border: 1px solid #e5e7eb;">${displayValue}</td>`;
+            html += `<td style="padding: 12px; border: 1px solid #e5e7eb;">${escapeHTML(displayValue)}</td>`;
         });
         html += '</tr>';
     });
@@ -597,59 +615,49 @@ function renderPieChart(data, config, container, isDonut) {
     
     console.log('饼图数据:', pieData);
     
+    // 图例单独显示名称，饼图外侧只保留百分比。窄面板把图例移到底部并允许翻页。
     const option = {
-        title: { text: config.title || '占比分析', left: 'center' },
-        tooltip: { trigger: 'item', formatter: '{b}: {c} ({d}%)' },
-        legend: { 
-            orient: 'vertical', 
-            left: 'left',
-            itemGap: 10,
-            textStyle: {
-                fontSize: 12
-            }
+        title: {
+            text: config?.title || '占比分析', left: 'center', textStyle: { fontSize: 16 },
+            subtext: '百分比按图中显示项的合计计算'
+        },
+        // 默认调色板只有九种颜色，前十项的首尾扇区需要区分。
+        color: ['#5470c6', '#91cc75', '#fac858', '#ee6666', '#73c0de',
+                '#3ba272', '#fc8452', '#9a60b4', '#ea7ccc', '#34748f'],
+        tooltip: { trigger: 'item', confine: true, formatter: '{b}: {c}（图中占比 {d}%）' },
+        legend: {
+            type: 'scroll',
+            itemWidth: 14, itemHeight: 10, itemGap: 14,
+            textStyle: { width: 144, overflow: 'truncate' },
+            tooltip: { show: true }
         },
         series: [{
             name: columns[1],
             type: 'pie',
-            radius: isDonut ? ['40%', '70%'] : '70%',
-            center: ['50%', '55%'],
+            top: 56, left: 0,
             data: pieData,
-            emphasis: {
-                itemStyle: {
-                    shadowBlur: 10,
-                    shadowOffsetX: 0,
-                    shadowColor: 'rgba(0, 0, 0, 0.5)'
-                }
-            },
-            label: { 
-                formatter: '{b}: {d}%',
-                fontSize: 11,
-                lineHeight: 14
-            },
-            labelLine: {
-                length: 15,
-                length2: 10
+            label: { formatter: '{d}%', fontSize: 12, bleedMargin: 2 },
+            labelLine: { length: 10, length2: 6 },
+            labelLayout: { hideOverlap: true }
+        }],
+        media: [{
+            query: { maxWidth: 519 },
+            option: {
+                legend: { orient: 'horizontal', left: 0, right: 0, top: 'auto', bottom: 0 },
+                series: [{ right: 0, bottom: 46, radius: isDonut ? ['27%', '49%'] : '49%' }]
+            }
+        }, {
+            // 分栏从窄变宽时显式恢复右侧图例及绘图区。
+            option: {
+                legend: { orient: 'vertical', left: 'auto', right: 0, top: 84, bottom: 16 },
+                series: [{ right: 180, bottom: 0, radius: isDonut ? ['34%', '60%'] : '60%' }]
             }
         }]
     };
-    
-    console.log('饼图配置:', option);
-    console.log('设置图表选项...');
-    
-    try {
     chart.setOption(option);
-        console.log('✓✓✓ 饼图渲染成功！');
-    
-        // 添加窗口调整事件
-    window.addEventListener('resize', () => chart.resize());
-        console.log('✓ 已绑定窗口调整事件');
-        // 【修复问题1】渲染后延迟调用resize，确保容器尺寸已计算
-        setTimeout(() => {
-            chart.resize();
-        }, 100);
-    } catch (e) {
-        console.error('✗✗✗ 饼图渲染失败:', e);
-    }
+    // 拖动分栏也会改变容器宽度，按实际尺寸重新布局。
+    const observer = new ResizeObserver(() => chart.resize());
+    observer.observe(container);
 }
 
 // 渲染散点图

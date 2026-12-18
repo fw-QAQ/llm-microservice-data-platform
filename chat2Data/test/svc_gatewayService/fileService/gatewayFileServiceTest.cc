@@ -17,6 +17,7 @@
 #include <httplib.h>
 #include <spdlog/sinks/ostream_sink.h>
 
+#include "aiService.pb.h"
 #include "errorHandler.h"
 #include "fileService.pb.h"
 #include "gatewayServiceImpl.h"
@@ -25,6 +26,7 @@
 namespace GatewayService {
 namespace {
 
+namespace aiRpc = chat2Data::AiService;
 namespace fileRpc = chat2Data::fileService;
 namespace userRpc = chat2Data::userService;
 using chat2Data::ErrorCode;
@@ -97,7 +99,7 @@ private:
 
 class RecordingFileService : public fileRpc::FileService {
 public:
-    enum class Behavior { SUCCESS, TRANSPORT_ERROR, BUSINESS_ERROR, EMPTY_RESULT, EMPTY_ARRAYS, BAD_FILENAME };
+    enum class Behavior { SUCCESS, TRANSPORT_ERROR, BUSINESS_ERROR, EMPTY_RESULT, EMPTY_ARRAYS, BAD_FILENAME, SQLITE };
     struct Call {
         std::string method;  // 收到的 RPC 名称。
         std::string body;  // 序列化的请求协议。
@@ -151,7 +153,7 @@ public:
             info.set_file_name(behavior == Behavior::BAD_FILENAME ? "bad\r\nInjected: yes" : "员工\"薪资.xlsx");
             info.set_file_size(5000000000LL);
             info.set_upload_time(6000000000LL);
-            info.set_file_ext(".xlsx");
+            info.set_file_ext(behavior == Behavior::SQLITE ? ".db" : ".xlsx");
         } else if (method->name() == "DownloadFile") {
             brpcController.response_attachment().append(CONTENT);
         } else if (method->name() == "PreviewExcel") {
@@ -206,6 +208,44 @@ private:
     std::vector<Call> _calls;  // 已收到的请求及原始附件。
 };
 
+// 记录 AI 请求及其到达时已经发生的文件 RPC 次数，验证网关按顺序调用两个服务。
+class RecordingAIService : public aiRpc::AIService {
+public:
+    struct Call {
+        aiRpc::UpdateSessionFileRequest request;  // 收到的会话绑定参数。
+        std::size_t fileCalls;  // 此时已完成的文件服务请求数。
+    };
+
+    /** @brief 借用同一测试夹具中的文件服务，生命周期覆盖所有 RPC。 */
+    explicit RecordingAIService(const RecordingFileService& files) : _files(files) {}
+
+    /** @brief 返回已记录的绑定请求副本，避免测试线程读取仍在修改的记录。 */
+    std::vector<Call> calls() const {
+        std::lock_guard<std::mutex> lock(_mutex);
+        return _calls;
+    }
+
+    /** @brief 用指定的聊天 ID 模拟业务拒绝和通信失败，其他请求返回成功。 */
+    void UpdateSessionFile(google::protobuf::RpcController* controller,
+                           const aiRpc::UpdateSessionFileRequest* request,
+                           aiRpc::UpdateSessionFileResponse* response, google::protobuf::Closure* done) override {
+        brpc::ClosureGuard guard(done);
+        std::lock_guard<std::mutex> lock(_mutex);
+        _calls.push_back({*request, _files.calls().size()});
+        response->set_request_id(request->request_id());
+        if (request->chat_session_id() == "denied") {
+            response->set_error_code(static_cast<int>(ErrorCode::AI_ACCESS_DENIED));
+        } else if (request->chat_session_id() == "offline") {
+            controller->SetFailed("AI 服务通信失败");
+        }
+    }
+
+private:
+    const RecordingFileService& _files;  // 读取已经发生的文件调用。
+    mutable std::mutex _mutex;  // 同步 RPC 线程与测试线程。
+    std::vector<Call> _calls;  // 每次绑定的记录。
+};
+
 class GatewayFileServiceTest : public testing::TestWithParam<FileApi> {
 protected:
     void SetUp() override {
@@ -214,19 +254,21 @@ protected:
         bitelog::g_logger->set_level(spdlog::level::info);
         ASSERT_EQ(_rpcServer.AddService(&_auth, brpc::SERVER_DOESNT_OWN_SERVICE), 0);
         ASSERT_EQ(_rpcServer.AddService(&_files, brpc::SERVER_DOESNT_OWN_SERVICE), 0);
+        ASSERT_EQ(_rpcServer.AddService(&_ai, brpc::SERVER_DOESNT_OWN_SERVICE), 0);
         brpc::ServerOptions options;
         options.num_threads = 4;
         ASSERT_EQ(_rpcServer.Start("127.0.0.1:0", &options), 0);
         _rpcAddress = "127.0.0.1:" + std::to_string(_rpcServer.listen_address().port);
         _channels = std::make_shared<biterpc::SvcChannels>();
-        // 自定义两个服务名称，验证配置能到达接口层，不依赖默认名称。
-        for (const char* service : {"testUser", "testFile"}) {
+        // 自定义三个服务名称，验证配置能到达接口层，不依赖默认名称。
+        for (const char* service : {"testUser", "testFile", "testAI"}) {
             _channels->setWatch(service);
             _channels->addNode(service, _rpcAddress);
         }
         auto callback = [](std::string, std::string) {};
         _watcher = std::make_shared<bitesvc::SvcWatcher>("http://127.0.0.1:1", callback, callback);
-        _impl = std::make_unique<GatewayServiceImpl>(_channels, _watcher, "testUser", "testFile");
+        _impl = std::make_unique<GatewayServiceImpl>(
+            _channels, _watcher, "testUser", "testFile", "DataBaseService", "testAI");
         _impl->bindRoutes(_httpServer);
         _httpServer.new_task_queue = [] { return new httplib::ThreadPool(2); };
         const int port = _httpServer.bind_to_any_port("127.0.0.1");
@@ -308,7 +350,8 @@ protected:
 
     RecordingAuthService _auth;  // 独立用户测试服务，只处理真实鉴权 RPC。
     RecordingFileService _files;  // 记录并模拟十一项文件 RPC，无数据库或 FastDFS 依赖。
-    brpc::Server _rpcServer;  // 同时承载两类测试服务的真实 brpc 监听。
+    RecordingAIService _ai{_files};  // 模拟 AI 绑定结果。
+    brpc::Server _rpcServer;  // 同时承载三类测试服务的真实 brpc 监听。
     std::ostringstream _logs;  // 检查敏感会话和附件没有进入日志。
     std::string _rpcAddress;  // 本用例的服务地址。
     std::shared_ptr<biterpc::SvcChannels> _channels;  // 脚手架信道管理器。
@@ -383,7 +426,17 @@ TEST_P(GatewayFileServiceTest, ForwardsExactFieldsAndDocumentedResults) {
     EXPECT_EQ(authCalls[0].request_id(), "gateway-request");
     EXPECT_EQ(authCalls[0].session_id(), "private-session");
     const auto calls = _files.calls();
-    ASSERT_EQ(calls.size(), method == "DownloadFile" ? 2U : 1U);
+    ASSERT_EQ(calls.size(), method == "DownloadFile" || method == "HandleFileChatSessionMap" ? 2U : 1U);
+    if (method == "HandleFileChatSessionMap") {
+        const std::vector<RecordingAIService::Call> bindings = _ai.calls();
+        ASSERT_EQ(bindings.size(), 1U);
+        EXPECT_EQ(calls.front().method, "GetFileInfo");
+        EXPECT_EQ(bindings.front().fileCalls, 1U);
+        EXPECT_EQ(bindings.front().request.user_id(), "trusted-user");
+        EXPECT_EQ(bindings.front().request.request_id(), "gateway-request");
+        EXPECT_EQ(bindings.front().request.file_id(), "file-id");
+        EXPECT_EQ(bindings.front().request.chat_session_id(), "chat-id");
+    }
     EXPECT_EQ(calls.back().method, method);
     for (const auto& call : calls) {
         const auto* descriptor = fileRpc::FileService::descriptor()->FindMethodByName(call.method);
@@ -421,6 +474,7 @@ TEST_P(GatewayFileServiceTest, ForwardsExactFieldsAndDocumentedResults) {
 TEST_P(GatewayFileServiceTest, InvalidSessionStopsBeforeFileRpc) {
     _auth.setBehavior(RecordingAuthService::Behavior::INVALID_SESSION);
     expectJson(send(), 401, static_cast<int>(ErrorCode::USER_SESSION_INVALID));
+    EXPECT_TRUE(_ai.calls().empty());
     EXPECT_TRUE(_files.calls().empty());
 }
 
@@ -460,7 +514,8 @@ TEST_P(GatewayFileServiceTest, MissingFileNodeReturnsUnavailable) {
 TEST_P(GatewayFileServiceTest, FileTransportFailureReturnsJson) {
     _files.setBehavior(GetParam().method, RecordingFileService::Behavior::TRANSPORT_ERROR);
     expectJson(send(), 503, 503);
-    EXPECT_EQ(_files.calls().size(), std::string(GetParam().method) == "DownloadFile" ? 2U : 1U);
+    const std::string method = GetParam().method;
+    EXPECT_EQ(_files.calls().size(), method == "DownloadFile" || method == "HandleFileChatSessionMap" ? 2U : 1U);
 }
 
 TEST_P(GatewayFileServiceTest, FileBusinessErrorPreservesCodeAndOmitsResult) {
@@ -552,6 +607,68 @@ TEST_P(GatewayFileDownloadTest, DownloadRejectsInvalidMetadataBeforeAttachmentRp
     EXPECT_EQ(calls[0].method, "GetFileInfo");
 }
 
+class GatewayFileMapTest : public GatewayFileServiceTest {};
+
+// 文件检查失败或没有返回目标文件时，禁止写会话表。
+TEST_P(GatewayFileMapTest, FileCheckStopsBinding) {
+    //1.文件服务拒绝访问时保留错误码。
+    _files.setBehavior("GetFileInfo", RecordingFileService::Behavior::BUSINESS_ERROR);
+    expectJson(send(), 200, static_cast<int>(ErrorCode::FILE_DEPENDENCY_NOT_READY));
+
+    //2.即使返回成功，缺失详情也不能继续绑定。
+    _files.setBehavior("GetFileInfo", RecordingFileService::Behavior::EMPTY_RESULT);
+    expectJson(send(), 500, 500);
+    EXPECT_TRUE(_ai.calls().empty());
+    EXPECT_EQ(_files.calls().size(), 2U);
+}
+
+// AI 拒绝、通信失败或缺少节点时，只允许读取文件。
+TEST_P(GatewayFileMapTest, FailedBindingStopsShortcut) {
+    //1.分别触发两种 RPC 错误和节点下线。
+    _request["chatSessionId"] = "denied";
+    expectJson(send(), 200, static_cast<int>(ErrorCode::AI_ACCESS_DENIED));
+    _request["chatSessionId"] = "offline";
+    expectJson(send(), 503, 503);
+    _channels->delNode("testAI", _rpcAddress);
+    expectJson(send(), 503, 503);
+
+    //2.每次请求都在更新文件之前停止。
+    EXPECT_EQ(_ai.calls().size(), 2U);
+    ASSERT_EQ(_files.calls().size(), 3U);
+    for (const RecordingFileService::Call& call : _files.calls()) {
+        EXPECT_EQ(call.method, "GetFileInfo");
+    }
+}
+
+// 第二次写入失败时先返回错误，原请求重试成功后才报告完成。
+TEST_P(GatewayFileMapTest, RetryAfterShortcutFailure) {
+    //1.只让最后一个 RPC 失败。
+    _files.setBehavior("HandleFileChatSessionMap", RecordingFileService::Behavior::BUSINESS_ERROR);
+    expectJson(send(), 200, static_cast<int>(ErrorCode::FILE_DEPENDENCY_NOT_READY));
+    ASSERT_EQ(_ai.calls().size(), 1U);
+
+    //2.恢复文件写入，确认网关转发相同的业务参数。
+    _files.setBehavior("HandleFileChatSessionMap", RecordingFileService::Behavior::SUCCESS);
+    expectJson(send(), 200, 0);
+    const std::vector<RecordingAIService::Call> calls = _ai.calls();
+    ASSERT_EQ(calls.size(), 2U);
+    EXPECT_EQ(calls[0].request.SerializeAsString(), calls[1].request.SerializeAsString());
+    EXPECT_EQ(_files.calls().size(), 4U);
+}
+
+// SQLite 会话只确认主关联，文件服务只收到一次查询。
+TEST_P(GatewayFileMapTest, SqliteSkipsShortcut) {
+    //1.模拟数据库文件并提交绑定。
+    _files.setBehavior("GetFileInfo", RecordingFileService::Behavior::SQLITE);
+    expectJson(send(), 200, 0);
+
+    //2.确认没有写入 Excel 入口。
+    EXPECT_EQ(_ai.calls().size(), 1U);
+    ASSERT_EQ(_files.calls().size(), 1U);
+    EXPECT_EQ(_files.calls().front().method, "GetFileInfo");
+}
+
+INSTANTIATE_TEST_SUITE_P(MapApi, GatewayFileMapTest, testing::Values(APIS[7]));
 INSTANTIATE_TEST_SUITE_P(FileApis, GatewayFileServiceTest, testing::ValuesIn(APIS),
                         [](const testing::TestParamInfo<FileApi>& info) { return info.param.method; });
 INSTANTIATE_TEST_SUITE_P(ResultApis, GatewayFileResultTest,

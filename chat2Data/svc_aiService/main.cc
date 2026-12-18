@@ -4,6 +4,7 @@
 #include <exception>
 #include <iostream>
 #include <stdexcept>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -31,11 +32,10 @@ DEFINE_string(redis_user, "default", "Redis ACL 用户");
 DEFINE_string(redis_password, "", "Redis 密码，可用 --fromenv=redis_password 提供");
 DEFINE_int32(redis_db, 0, "Redis 数据库索引");
 DEFINE_string(chat_db, "aiChat.db", "ChatSDK 持久化 SQLite 路径");
-DEFINE_string(deepseek_key, "", "DeepSeek 密钥，建议通过 fromenv 提供");
-DEFINE_string(deepseek_model, "deepseek-flash", "DeepSeek 模型名称");
-DEFINE_string(gpt_key, "", "ChatGPT 密钥，建议通过 fromenv 提供");
+DEFINE_string(deepseek_key, "", "DeepSeek 密钥，默认从对应的 FLAGS_* 环境变量读取");
+DEFINE_string(gpt_key, "", "ChatGPT 密钥，默认从对应的 FLAGS_* 环境变量读取");
 DEFINE_string(gpt_endpoint, "", "ChatGPT 服务地址");
-DEFINE_string(qwen_key, "", "Qwen 密钥，建议通过 fromenv 提供");
+DEFINE_string(qwen_key, "", "Qwen 密钥，默认从对应的 FLAGS_* 环境变量读取");
 DEFINE_string(ollama_model, "qwen2.5:7b", "本地模型名称，留空禁用");
 DEFINE_string(ollama_endpoint, "http://192.168.88.1:11434", "Ollama 服务地址");
 DEFINE_bool(log_async, false, "是否使用异步日志");
@@ -64,6 +64,16 @@ int main(int argc, char* argv[]) {
         gflags::SetCommandLineOptionWithMode("usercode_in_pthread", "true", gflags::SET_FLAGS_DEFAULT);
 #endif
         gflags::ParseCommandLineFlags(&argc, &argv, true);
+        // 解析完命令行再读取模型环境变量，避免 --help 打印自动加载的密钥。
+        // 只补充未指定的参数，保留命令行、配置文件和 --fromenv 设置的值。
+        const std::vector<std::string> modelFlags = {"deepseek_key", "gpt_key", "gpt_endpoint", "qwen_key"};
+        for (const std::string& name : modelFlags) {
+            const std::string variable = "FLAGS_" + name;
+            const char* value = std::getenv(variable.c_str());
+            if (value) {
+                gflags::SetCommandLineOptionWithMode(name.c_str(), value, gflags::SET_FLAG_IF_DEFAULT);
+            }
+        }
         if (FLAGS_log_level < 0 || FLAGS_log_level > 6) {
             throw std::invalid_argument("log_level 必须在 0~6 范围内");
         }
@@ -96,7 +106,7 @@ int main(int argc, char* argv[]) {
         std::vector<std::shared_ptr<ai_chat_sdk::Config>> models;
         if (!FLAGS_deepseek_key.empty()) {
             std::shared_ptr<ai_chat_sdk::ApiConfig> model = std::make_shared<ai_chat_sdk::ApiConfig>();
-            model->model_name = FLAGS_deepseek_model;
+            model->model_name = "deepseek-flash";
             model->api_key.swap(FLAGS_deepseek_key);
             models.push_back(model);
         }

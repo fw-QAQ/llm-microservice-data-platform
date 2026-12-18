@@ -17,7 +17,7 @@ DEFINE_string(etcd_addr, "http://dev-etcd:2379", "Etcd 服务发现地址");
 DEFINE_string(user_service, "userService", "用户子服务名称");
 DEFINE_string(file_service, "FileService", "文件子服务名称");
 DEFINE_string(db_service, "DataBaseService", "数据库子服务名称");
-DEFINE_string(ai_service, "AIService", "AI 子服务名称");
+DEFINE_string(ai_service, "AiService", "AI 子服务名称");
 DEFINE_bool(log_async, false, "是否使用异步日志");
 DEFINE_int32(log_level, 1, "日志级别：0 trace，1 debug，2 info，3 warn，4 error，5 critical，6 off");
 DEFINE_string(log_format, "[%H:%M:%S][%-7l]: %v", "bitelog 日志格式");
@@ -70,7 +70,7 @@ int main(int argc, char* argv[]) {
         auto gateway = builder.setHttpServer(FLAGS_gateway_host, FLAGS_gateway_port)
             .setServiceDiscovery(FLAGS_etcd_addr,
                 {FLAGS_user_service, FLAGS_file_service, FLAGS_db_service, FLAGS_ai_service},
-                FLAGS_user_service, FLAGS_file_service, FLAGS_db_service)
+                FLAGS_user_service, FLAGS_file_service, FLAGS_db_service, FLAGS_ai_service)
             .build();
         // build 按约定返回已启动的服务器；start 支持幂等调用，可安全复用启动入口。
         if (!gateway->start()) {

@@ -3,6 +3,7 @@
 
 #include <bite_scaffold/log.h>
 #include <brpc/closure_guard.h>
+#include <brpc/controller.h>
 
 #include "errorHandler.h"
 #include "excelParserBusiness.h"
@@ -50,7 +51,7 @@ void ExcelParserServiceImpl::GetWorksheets(google::protobuf::RpcController*,
     }
 }
 
-void ExcelParserServiceImpl::ParseExcel(google::protobuf::RpcController*,
+void ExcelParserServiceImpl::ParseExcel(google::protobuf::RpcController* controller,
     const chat2Data::excelParseService::ParseExcelRequest* request,
     chat2Data::excelParseService::ParseExcelResponse* response, google::protobuf::Closure* done) {
     //1.初始化响应并管理回调，响应对象复用时不保留上次错误或数据
@@ -79,7 +80,14 @@ void ExcelParserServiceImpl::ParseExcel(google::protobuf::RpcController*,
         response->set_error_msg(chat2Data::error2String(errorCode));
         WRN("Excel 解析 RPC 失败: requestId={}, errorCode={}", request->request_id(), static_cast<int>(errorCode));
     } else {
-        INF("Excel 解析 RPC 完成: requestId={}, count={}", request->request_id(), response->worksheets_size());
+        // 工作簿解压后每个单元格都携带类型，整表响应可能超过接收端的消息上限。
+        // 仅压缩内部 brpc 二进制响应，HTTP 接口仍由框架按原协议处理。
+        brpc::Controller* rpc = dynamic_cast<brpc::Controller*>(controller);
+        if (rpc && rpc->request_protocol() == brpc::PROTOCOL_BAIDU_STD) {
+            rpc->set_response_compress_type(brpc::COMPRESS_TYPE_SNAPPY);
+        }
+        INF("Excel 解析 RPC 完成: requestId={}, count={}, bytes={}", request->request_id(),
+            response->worksheets_size(), response->ByteSizeLong());
     }
 }
 

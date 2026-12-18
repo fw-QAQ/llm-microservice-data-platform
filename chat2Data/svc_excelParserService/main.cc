@@ -15,7 +15,7 @@
 DEFINE_string(conf, "", "可选的 gflags 配置文件路径；命令行参数优先");
 DEFINE_int32(listen_port, 9003, "Excel 解析 RPC 监听端口");
 DEFINE_string(service_name, "ExcelParserService", "Excel 解析子服务注册名称");
-DEFINE_string(service_addr, "172.18.0.2:9003", "向文件子服务公布的 host:port 地址");
+DEFINE_string(service_addr, "172.18.0.6:9003", "向文件子服务公布的 host:port 地址");
 DEFINE_string(etcd_addr, "http://dev-etcd:2379", "Etcd 服务注册地址");
 DEFINE_string(excel_temp_dir, "", "本机临时文件根目录，空时使用系统临时目录；无需共享挂载");
 

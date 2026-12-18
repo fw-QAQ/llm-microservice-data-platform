@@ -21,11 +21,15 @@ public:
      * @param sessionManager 非空会话管理器。
      * @param userData 非空用户数据层。
      * @param verifyCodeData 验证码数据层，获取验证码和验证码登录时必须注入；其他操作允许为空。
-     * @param serviceChannels 预留的通知 RPC 信道管理器，当前允许为空。
+     * @param serviceChannels 获取验证码或启用退出清理时，用于取得通知服务和数据库服务的 RPC 信道。
+     * @param notifyServiceName 通知服务在注册中心的服务名，须与监控配置一致，默认 NotifyService。
+     * @param dbServiceName 退出清理服务名；空值用于独立业务，正式 main 配置 DataBaseService。
      */
     UserBusiness(std::shared_ptr<SessionManager> sessionManager, std::shared_ptr<UserData> userData,
                  std::shared_ptr<VerifyCodeData> verifyCodeData = nullptr,
-                 std::shared_ptr<biterpc::SvcChannels> serviceChannels = nullptr);
+                 std::shared_ptr<biterpc::SvcChannels> serviceChannels = nullptr,
+                 const std::string& notifyServiceName = "NotifyService",
+                 const std::string& dbServiceName = "");
 
     /**
      * @brief 校验昵称格式并检查是否可注册。
@@ -65,11 +69,11 @@ public:
     std::string passwordLogin(const std::string& username, const std::string& password);
 
     /**
-     * @brief 生成六位数字验证码，以 UUID 标识记录并保存 Redis，五分钟过期。
+     * @brief 生成六位数字验证码并保存 Redis，再调用通知服务接收邮件任务；验证码五分钟过期。
      * @param email 符合基本格式的目标邮箱；生成阶段不要求邮箱已经注册。
-     * @return 验证码记录 ID，返回前已保存成功；验证码正文保留在 Redis，通知服务后续接入。
-     * @throws chat2Data::Chat2DataException 邮箱无效、验证码依赖未注入或 Redis 保存失败。
-     * @note 调用邮件子服务发送验证码仍保留为 TODO，当前返回成功仅代表生成和 Redis 保存成功。
+     * @return 验证码记录 ID，返回前已保存成功且通知服务已接收任务；不代表 SMTP 已投递。
+     * @throws chat2Data::Chat2DataException 邮箱或依赖无效、Redis 故障、无通知节点、RPC 失败或任务被拒绝。
+     * @note 通知 RPC 超时为 2 秒，不自动重试；调用失败时已写入记录保留原有 TTL，不返回验证码 ID。
      */
     std::string getVerifyCode(const std::string& email);
 
@@ -92,8 +96,9 @@ public:
     void sessionLogin(const std::string& sessionId);
 
     /**
-     * @brief 删除指定会话并按剩余会话同步在线状态，允许重复退出。
-     * @param sessionId 待退出的设备会话 ID；其他设备的会话不受影响。
+     * @brief 先清理用户数据库连接，再删除指定会话并同步在线状态，允许重复退出。
+     * @param sessionId 待退出的登录会话 ID；按当前业务要求清理该用户全部数据库连接。
+     * @note 数据库清理失败保留登录会话，用户可以重试退出；依赖服务名由构建器配置。
      * @throws chat2Data::Chat2DataException 参数或后端操作失败；缓存删除失败时数据库操作可能已提交。
      */
     void logout(const std::string& sessionId);
@@ -118,6 +123,13 @@ public:
     bool isSessionValid(const std::string& sessionId, std::string& userId);
 
 private:
+    /**
+     * @brief 退出登录前通知数据库子服务关闭该用户创建的全部连接，并清理其 Excel 副表。
+     * @param userId 从待退出会话取得的用户 ID。
+     * @throws chat2Data::Chat2DataException 无可用信道或通信失败时抛 DB_RPC_ERROR，清理失败时保留原错误码。
+     */
+    void deleteUserAllConn(const std::string& userId);
+
     /**
      * @brief 按用户 ID 读取旁路缓存，未命中时查 MySQL 并回填。
      * @param userId 用户 ID。
@@ -148,7 +160,9 @@ private:
 private:
     std::shared_ptr<SessionManager> _sessionManager;  // 构造时注入的会话管理器。
     std::shared_ptr<VerifyCodeData> _verifyCodeData;  // 构造时注入的验证码数据层，生成及验证码登录时必须提供。
-    std::shared_ptr<biterpc::SvcChannels> _serviceChannels;  // 构造时注入并保留的通知 RPC 依赖，当前允许为空。
+    std::shared_ptr<biterpc::SvcChannels> _serviceChannels;  // 获取通知服务和数据库服务的 RPC 信道。
+    std::string _dbServiceName;  // 非空时退出登录先调用数据库服务清理用户连接，空值供独立使用。
+    std::string _notifyServiceName;  // 管理者配置的通知服务名称，用于选取服务发现维护的信道。
     std::shared_ptr<UserData> _userData;  // 构造时注入的用户数据访问对象。
 };
 

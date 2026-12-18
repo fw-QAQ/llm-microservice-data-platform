@@ -1,6 +1,6 @@
 add_executable(chat2_data_user_business_test userBusinessTest.cc)
 target_link_libraries(chat2_data_user_business_test PRIVATE
-    chat2Data::userBusiness chat2_data_test_support GTest::gtest_main)
+    chat2Data::userBusiness chat2_data_test_support chat2_data_user_notify_test_support GTest::gtest_main)
 set_target_properties(chat2_data_user_business_test PROPERTIES
     CXX_EXTENSIONS OFF OUTPUT_NAME userBusinessTest
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")

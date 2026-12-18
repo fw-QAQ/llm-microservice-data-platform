@@ -110,11 +110,30 @@ std::vector<WorksheetData> ExcelParser::getWorksheetData(
 }
 
 WorksheetData ExcelParser::parseWorksheet(const OpenXLSX::XLWorksheet& worksheet) const {
-    //1.使用 OpenXLSX 的矩形范围，包含下方数据扩展出的列和范围内空行
+    //1.只让有值或有公式的单元格决定数据范围。末行只有格式时，rowCount() 也可能达到 1048576。
+    // 从下往上查找，第一次找到数据就确定末行。之后只需检查已知范围右边的列。
     WorksheetData worksheetData;
     worksheetData._name = worksheet.name();
-    const std::size_t rowCount = worksheet.rowCount();
-    const std::size_t columnCount = worksheet.columnCount();
+    std::uint32_t rowCount = 0;
+    std::uint16_t columnCount = 0;
+    OpenXLSX::XLRowRange rows = worksheet.rows();
+    const OpenXLSX::XLRowReverseIterator end = rows.rend();
+    for (OpenXLSX::XLRowReverseIterator row = rows.rbegin(); row != end; ++row) {
+        // 先确认行存在，再访问它。直接解引用会让 OpenXLSX 为原本不存在的空行创建节点。
+        if (!row.rowExists()) {
+            continue;
+        }
+        for (std::uint16_t column = row->cellCount(); column > columnCount; --column) {
+            const OpenXLSX::XLCell cell = row->findCell(column);
+            if (cell && (cell.hasFormula() || cell.value().type() != OpenXLSX::XLValueType::Empty)) {
+                if (rowCount == 0) {
+                    rowCount = row.rowNumber();
+                }
+                columnCount = column;
+                break;
+            }
+        }
+    }
     if (rowCount == 0 || columnCount == 0) {
         return worksheetData;
     }

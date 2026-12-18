@@ -1,13 +1,17 @@
 #include <algorithm>
 #include <chrono>
+#include <fstream>
 #include <future>
+#include <iterator>
 #include <mutex>
 #include <thread>
 
+#include <OpenXLSX/OpenXLSX.hpp>
 #include <bite_scaffold/fdfs.h>
 #include <bite_scaffold/rpc.h>
 #include <brpc/closure_guard.h>
 #include <brpc/server.h>
+#include <gflags/gflags.h>
 
 #include "chatSessionData.h"
 #include "chatSessionMgr.h"
@@ -243,6 +247,43 @@ TEST_F(FileBusinessTest, ExcelBindingRetryKeepsLatestShortcutAndSeparateCaches) 
     EXPECT_EQ(_fileData->getFileInfoById(fileId)->_chatSessionId, older._chatSessionId);
     sessions.deleteChatSession(older);
     EXPECT_TRUE(_fileData->getFileInfoById(fileId)->_chatSessionId.empty());
+}
+
+// 使用较小的 brpc 上限复现大响应。解析返回和数据库导入任一段漏掉压缩，上传都会失败。
+TEST_F(FileBusinessTest, CompressesWorksheetAcrossBothRpcCalls) {
+    //1.生成重复内容，单元格正文共 64 KiB，避免为测试分配数十 MiB 的数据。
+    const std::string path = _directory + "/repeated.xlsx";
+    const std::string value(256, 'x');
+    OpenXLSX::XLDocument document;
+    document.create(path, OpenXLSX::XLDoNotOverwrite);
+    OpenXLSX::XLWorksheet sheet = document.workbook().worksheet("Sheet1");
+    sheet.cell("A1").value() = "说明";
+    for (std::uint32_t row = 2; row <= 257; ++row) {
+        sheet.cell(row, 1).value() = value;
+    }
+    document.save();
+    document.close();
+    std::ifstream input(path, std::ios::binary);
+    ASSERT_TRUE(input);
+    const std::string content(std::istreambuf_iterator<char>(input), {});
+
+    //2.只在本用例把消息上限降到 16 KiB，退出时由 FlagSaver 恢复原配置。
+    gflags::FlagSaver restore;
+    ASSERT_FALSE(gflags::SetCommandLineOption("max_body_size", "16384").empty());
+    startFastDfs();
+    startDependencies();
+    const std::string id = _business->saveFileInfo(_userId, "repeated.xlsx", content.size(), "xlsx");
+    _fileIds.push_back(id);
+    _business->uploadFile(_userId, id, content, "upload-compressed");
+
+    //3.从数据库读取最后一行，核对两次传输后行数和正文完整。
+    const chat2Data::fileService::PreviewExcelResult preview = _business->previewExcel(_userId, id, 256, 1);
+    ASSERT_EQ(preview.excel_data().sheets_size(), 1);
+    const chat2Data::fileService::Sheet& result = preview.excel_data().sheets(0);
+    EXPECT_EQ(result.total_rows(), 256);
+    ASSERT_EQ(result.data_size(), 1);
+    ASSERT_EQ(result.data(0).cells_size(), 2);
+    EXPECT_EQ(result.data(0).cells(1), value);
 }
 
 TEST_F(FileBusinessTest, RealExcelUploadParsesByIdSavesMappingsAndDownloadsExactBinary) {

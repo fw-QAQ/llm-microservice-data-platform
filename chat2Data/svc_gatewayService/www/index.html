@@ -4,6 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Chat2Excel - AI驱动的Excel分析工具</title>
+    <link rel="icon" type="image/svg+xml" href="images/favicon.svg">
     <link rel="stylesheet" href="css/style.css">
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css">
 </head>
@@ -81,6 +82,7 @@
                                     <div class="excel-footer">
                                         <div class="sheet-tabs" id="sheet-tabs"></div>
                                     </div>
+                                    <nav id="excel-pagination" class="pagination-container" aria-label="工作表分页"></nav>
                                 </div>
 
                                 <!-- Excel文件预览修改浮动按钮 -->
@@ -159,10 +161,53 @@
             <!-- 历史会话页面 -->
             <div id="history-page" class="page">
                 <div class="history-container">
-                    <h2>历史会话</h2>
+                    <div class="history-toolbar">
+                        <h2>历史会话 <span id="history-count" aria-live="polite"></span></h2>
+                        <div class="history-filter" role="group" aria-label="会话类型">
+                            <button type="button" data-type="" aria-pressed="true">全部</button>
+                            <button type="button" data-type="excel" aria-pressed="false">智能 Excel</button>
+                            <button type="button" data-type="database" aria-pressed="false">智能 DB</button>
+                        </div>
+                        <label class="history-search">
+                            <svg viewBox="0 0 24 24" aria-hidden="true">
+                                <circle cx="10.5" cy="10.5" r="7.5"/><path d="m16 16 5 5"/>
+                            </svg>
+                            <input id="history-search" type="search" placeholder="搜索会话标题或模型" aria-label="搜索会话标题或模型">
+                        </label>
+                    </div>
                     <div class="sessions-list" id="sessions-list">
                         <!-- 会话列表将通过JavaScript动态生成 -->
                     </div>
+                    <template id="history-row">
+                        <div class="session-item">
+                            <button type="button" class="session-open">
+                                <span class="history-icon" aria-hidden="true">
+                                    <svg viewBox="0 0 24 24" class="history-excel">
+                                        <rect x="3" y="3" width="18" height="18" rx="3"/>
+                                        <path d="M3 9h18M3 15h18M10 9v12"/>
+                                    </svg>
+                                    <svg viewBox="0 0 24 24" class="history-db">
+                                        <ellipse cx="12" cy="6" rx="8" ry="3.5"/>
+                                        <path d="M4 6v12a8 3.5 0 0 0 16 0V6M4 12a8 3.5 0 0 0 16 0"/>
+                                    </svg>
+                                </span>
+                                <span class="history-detail">
+                                    <span class="history-title"></span>
+                                    <span class="history-meta">
+                                        <span class="history-type"></span>
+                                        <span class="history-model"></span>
+                                        <span class="history-messages"></span>
+                                    </span>
+                                </span>
+                                <time class="history-time"></time>
+                            </button>
+                            <button type="button" class="session-delete" title="删除会话">
+                                <svg viewBox="0 0 24 24" aria-hidden="true">
+                                    <path d="M3 6h18M9 6V3h6v3M5 6l1 14a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1l1-14M10 10v7M14 10v7"/>
+                                </svg>
+                            </button>
+                        </div>
+                    </template>
                 </div>
             </div>
 
@@ -225,6 +270,7 @@
                                             <!-- 表数据将通过JavaScript动态生成 -->
                                         </table>
                                     </div>
+                                    <nav id="table-pagination" class="pagination-container" aria-label="数据库表分页"></nav>
                                 </div>
 
                                 <!-- 预览修改浮动按钮 -->
@@ -456,7 +502,7 @@
         </div>
     </div>
 
-    <!-- 文件删除确认框 -->
+    <!-- 文件和会话共用删除确认框 -->
     <dialog id="file-delete-dialog" class="file-delete-dialog" aria-labelledby="file-delete-title"
             aria-describedby="file-delete-message file-delete-warning">
         <form method="dialog">

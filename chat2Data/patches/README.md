@@ -35,11 +35,13 @@ cmake --install build-release
 
 `test/other/rpcFactory` 验证空接口、绑定失败、监听失败，以及共享服务器控制块时接口只释放一次。
 
-## FastDFS 初始化和重复删除
+## FastDFS 初始化、连接池回收和重复删除
 
 `fdfsLifecycle.patch` 修改相同外部源码目录的 `source/fdfs.cc`，保留现有专用 API：
 
 - 初始化缺少 Tracker 或 SDK 初始化失败时抛标准异常，调用服务可以转换为项目错误并回收组件。
+- 等待全部文件请求结束后，销毁时调用 SDK 的 `fdfs_connection_pool_destroy()` 释放连接池，
+  再调用 `fdfs_client_destroy()` 释放客户端配置。后一个接口本身不回收连接池；反复初始化会累积泄漏。
 - 删除返回 `ENOENT` 时视为删除完成；连接、权限和其他后端故障仍返回 false。
   这样 FastDFS 已删而数据库提交失败后，重试可以继续删除固定表记录。
 

@@ -7,7 +7,7 @@
 // 提供 ODB 基础声明及 odb::access，供映射类使用。
 #include <odb/core.hxx>
 
-#include "../common/userStatus.h"
+#include "../svc_userService/common.h"
 
 namespace chat2Data {
 

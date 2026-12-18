@@ -3,6 +3,7 @@
 
 #include <bite_scaffold/etcd.h>
 #include <bite_scaffold/log.h>
+#include <bite_scaffold/rpc.h>
 #include <brpc/server.h>
 
 #include "notifyBusiness.h"
@@ -26,7 +27,7 @@ NotifyServer::~NotifyServer() noexcept {
             _server->Join();
         }
 
-        //2.成员按声明逆序释放：先销毁 brpc，再由接口释放业务、排空邮件，最后释放注册续租
+        //2.成员逆序释放服务器控制块引用，由 brpc 删除接口、释放业务并排空邮件，最后释放注册续租
     } catch (...) {
         std::terminate();
     }
@@ -88,27 +89,22 @@ std::shared_ptr<NotifyServer> NotifyServerBuilder::build() {
         throw std::invalid_argument("通知 RPC 端口必须在 0~65535 范围内");
     }
 
-    //2.先初始化 CURL 和工作队列；构建失败时 server 的析构会按 RPC、队列顺序清理
+    //2.业务先初始化 CURL 和工作队列，启动工作线程后再监听，保证第一条 RPC 就能接收任务
     auto server = std::make_shared<NotifyServer>();
     auto notifyBusiness = std::make_shared<NotifyBusiness>(_mailSettings, _queueCapacity);
-    server->_serviceImpl = std::make_shared<NotifyServiceImpl>(notifyBusiness);
-    server->_server = std::make_shared<brpc::Server>();
-    // 脚手架工厂要求裸指针转移所有权；这里直接调用 brpc 专用接口，以智能指针持有接口对象。
-    // SERVER_DOESNT_OWN_SERVICE 表示 brpc 只借用，成员声明顺序保证 brpc 比接口先销毁。
-    if (server->_server->AddService(server->_serviceImpl.get(), brpc::SERVER_DOESNT_OWN_SERVICE) != 0) {
-        throw std::runtime_error("绑定通知 RPC 接口失败");
-    }
     notifyBusiness->start();
 
-    //3.禁用内置调试页面，监听成功后才向注册中心公布服务
-    // 从服务器已有选项复制，沿用其持有的默认消息工厂，避免旧版 brpc 在覆盖选项时泄漏该工厂。
-    brpc::ServerOptions options(server->_server->options());
-    options.has_builtin_services = false;
-    // num_threads <= 0 表示沿用进程共享的 bthread 配置，避免启动时尝试降低已有工作线程数量。
-    options.num_threads = 0;
-    if (server->_server->Start(_port, &options) != 0) {
+    //3.用 new 创建接口后立即移交工厂，绑定或监听失败也由工厂回收，不在此重复 delete
+    auto* serviceImpl = new NotifyServiceImpl(notifyBusiness);
+    auto rpcServer = biterpc::RpcServerFactory::create(_port, serviceImpl);
+    if (!rpcServer) {
         throw std::runtime_error("启动通知 RPC 监听失败");
     }
+    server->_server = rpcServer;
+    // 别名指针与服务器共用控制块，brpc 是接口唯一的删除者。
+    server->_serviceImpl = std::shared_ptr<NotifyServiceImpl>(rpcServer, serviceImpl);
+
+    //4.监听成功后才注册，服务器持有续租对象，注册异常时停止 RPC 并排空邮件
     server->_serviceProvider = std::make_shared<bitesvc::SvcProvider>(
         _registerConfig._etcdAddr, _registerConfig._serviceName, _registerConfig._serviceAddr);
     if (!server->_serviceProvider->registry()) {

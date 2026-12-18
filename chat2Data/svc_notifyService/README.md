@@ -60,7 +60,7 @@ cmake --build build/notifyRelease --target notify_service --parallel 2
 Release 程序位于 `build/notifyRelease/svc_notifyService/notifyService`。
 
 可执行文件为 `build/svc_notifyService/notifyService`。默认监听 9002，注册名称 `NotifyService`，
-公布地址 `172.18.0.2:9002`，注册中心 `http://dev-etcd:2379`；注册中心须提前可用。
+公布地址 `172.18.0.6:9002`，注册中心 `http://dev-etcd:2379`；注册中心须提前可用。
 该地址用于当前容器内的用户服务调用通知 RPC，直接访问容器监听端口。
 容器重建后地址变化或迁移部署时，应通过 `--notify_addr` 设置调用方实际可达的地址。
 邮箱用户名和发件人已按当前配置更新为 `19973597644@163.com`，SMTP 地址为 `smtps://smtp.163.com:465`。
@@ -86,7 +86,7 @@ read -rs -p 'SMTP 授权码: ' FLAGS_mail_password
 export FLAGS_mail_password
 ./build/svc_notifyService/notifyService --fromenv=mail_password \
     --registry_addr=http://dev-etcd:2379 \
-    --notify_addr=172.18.0.2:9002
+    --notify_addr=172.18.0.6:9002
 unset FLAGS_mail_password
 ```
 
@@ -115,16 +115,23 @@ SMTP 保留 libcurl 默认的证书及主机名验证，不自动重试。启动
   成功码为 0，`error_msg` 为空；**成功表示任务入队，不代表 SMTP 已投递或用户已收信**。
   实际 SMTP 失败记录后台日志，现有协议不提供投递结果查询。
 - `NotifyServer` 与 `NotifyServerBuilder` 放在同一组 `notifyServer.h/.cc`。
-  构建器初始化邮件业务、绑定 RPC、开始监听，最后注册；服务器持有注册续租对象。
+  构建器初始化邮件业务并启动工作线程，再用 `new` 创建接口并立即交给脚手架 RPC 工厂绑定和监听，最后注册。
+  服务器持有注册续租对象。
   `RegisterCenterConfig` 由管理者配置，构建器原样传给 `SvcProvider`，不校验其字段或解析对外端口。
-  brpc 仅借用智能指针持有的接口，不接管接口所有权。Proto 和 CURL 固定回调签名中的指针均为借用参数。
+  brpc 拥有 RPC 接口，接口成员使用共享服务器控制块的别名智能指针，不单独删除接口。
+  工厂在绑定前用临时智能指针保护接口，绑定或监听失败都负责回收，调用方不能再次 delete。
+  Proto 和 CURL 固定回调签名中的指针仍为借用参数。
   生命周期由主线程管理，业务对象由接口持有，服务器不重复持有业务对象或提供单独的 `stop()`。
   `main()` 参考网关使用 `std::signal` 捕获 Ctrl+C/SIGTERM，处理函数只写入 `sig_atomic_t` 退出标记；
   主线程每 100 毫秒检查退出标记和 `isRunning()`，收到信号时正常退出，监听意外结束时返回失败。
   `start()` 只确认监听状态并立即返回，不调用 `RunUntilAskedToQuit()`，避免 BRPC 改写信号处理函数。
-  主函数退出作用域时，服务器先停止 RPC 并等待在途请求，再销毁 brpc、释放接口；
+  主函数退出作用域时，服务器先停止 RPC 并等待在途请求，再由 brpc 销毁接口；
   业务析构排空邮件并回收线程，最后释放注册续租。
   租约按脚手架原有三秒期限过期。构建器重复 `build()` 返回同一实例，停止后的服务器不能重启。
+
+Excel 与通知服务共用原有 `biterpc::RpcServerFactory::create(int, Service*)`，没有新增重载。
+通用的关闭内置服务和线程配置在工厂中统一设置。脚手架源码当前位于独立的非 Git 目录，
+可复现补丁保存在 `chat2Data/patches/rpcServerFactory.patch`，部署说明见该目录 README。
 
 连接超时为 15 秒，单封总超时为 30 秒。排空全部已接收任务可能较久，受任务数量和 SMTP 响应时间影响。
 队列保存在内存中，优雅停服会排空，进程被强制结束时不保证恢复任务。

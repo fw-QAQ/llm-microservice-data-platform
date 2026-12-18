@@ -41,8 +41,8 @@ private:
     friend class NotifyServerBuilder;
 
     std::shared_ptr<bitesvc::SvcProvider> _serviceProvider;  // 注册续租对象，生命周期由服务器持有。
-    std::shared_ptr<NotifyServiceImpl> _serviceImpl;  // 持有业务对象，释放接口时排空邮件；brpc 仅借用。
-    std::shared_ptr<brpc::Server> _server;  // 先销毁 brpc，再释放其借用的接口。
+    std::shared_ptr<NotifyServiceImpl> _serviceImpl;  // 别名引用，共享服务器控制块，不单独删除接口。
+    std::shared_ptr<brpc::Server> _server;  // 工厂创建的服务器，由 brpc 删除接口并触发业务排空邮件。
 };
 
 class NotifyServerBuilder {

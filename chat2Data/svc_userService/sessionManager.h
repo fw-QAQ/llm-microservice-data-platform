@@ -32,7 +32,13 @@ public:
      */
     bool isSessionValid(const std::string& sessionId);
 
-    /** @brief 先删 DB 再删缓存，允许重复退出。 @param sessionId 会话 ID。 @return DB 是否删除了记录。 */
+    /**
+     * @brief 删除指定会话，依次删缓存、删 DB、休眠 500 毫秒、再次删缓存，允许重复退出。
+     * @param sessionId 会话 ID。
+     * @return DB 是否删除了记录。
+     * @throws chat2Data::Chat2DataException 后端操作失败；DB 提交后再次删缓存失败报告缓存失效异常。
+     * @note 休眠期间继续持有本管理器的互斥锁，同实例的其他会话操作需等待本流程结束。
+     */
     bool deleteSession(const std::string& sessionId);
 
     /**

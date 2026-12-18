@@ -258,6 +258,8 @@ void FileBusiness::uploadFile(const std::string& userId, const std::string& requ
             brpc::Controller importController;
             importController.set_timeout_ms(_rpcTimeoutMs);
             importController.set_max_retry(0);
+            // 收到的工作表已经解压，发给数据库服务时需重新压缩，避免同一张大表在第二次传输时超限。
+            importController.set_request_compress_type(brpc::COMPRESS_TYPE_SNAPPY);
             attemptedTables.push_back(worksheets[index]._dbTableName);
             dbStub.ImportExcelData(&importController, &importRequest, &importResponse, nullptr);
             if (importController.Failed()) {
