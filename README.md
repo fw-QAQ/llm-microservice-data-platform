@@ -137,7 +137,6 @@ flowchart LR
 | [chat2ExcelEasy](./chat2ExcelEasy/) | 单进程 Excel 应用 | [服务入口](./chat2ExcelEasy/source/main.cc) · [网页](./chat2ExcelEasy/web/) · [样例文件](./chat2ExcelEasy/test/excelParserTest/) |
 | [cpp-ai-chat-sdk](./cpp-ai-chat-sdk/) | 两个应用共用的 LLMKit 组件库 | [公共接口](./cpp-ai-chat-sdk/sdk/include/ChatSDK.h) · [模型适配](./cpp-ai-chat-sdk/sdk/src/) · [调用示例](./cpp-ai-chat-sdk/examples/) |
 | [example](./example/) | brpc、Etcd、FastDFS、OpenXLSX 等组件的独立示例 | [RPC](./example/rpc/) · [文件存储](./example/fastdfs/) · [Excel 解析](./example/openXLSX/) |
-| [ai-model-acess-tech](./ai-model-acess-tech/) | 原始模型接入参考代码 | [参考 SDK](./ai-model-acess-tech/AIModelAcessTech/sdk/) |
 
 ## 开发与实验
 
@@ -149,4 +148,4 @@ flowchart LR
 
 ### 来源与许可
 
-[模型接入参考代码](./ai-model-acess-tech/LICENSE)、[组件示例](./example/LICENSE)和[网关前端](./chat2Data/svc_gatewayService/frontendLicense.txt)分别附有木兰宽松许可证第 2 版。前端来源与适配记录见[网关说明](./chat2Data/svc_gatewayService/frontendSource.md)，单进程版网页使用的第三方库见[依赖清单](./chat2ExcelEasy/web/vendor/README.md)。
+[组件示例](./example/LICENSE)和[网关前端](./chat2Data/svc_gatewayService/frontendLicense.txt)分别附有木兰宽松许可证第 2 版。前端来源与适配记录见[网关说明](./chat2Data/svc_gatewayService/frontendSource.md)，单进程版网页使用的第三方库见[依赖清单](./chat2ExcelEasy/web/vendor/README.md)。
