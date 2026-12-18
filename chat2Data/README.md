@@ -1,295 +1,296 @@
-# chat2Data
+<p align="center">
+  <img src="./svc_gatewayService/www/images/favicon.svg" width="72" height="72" alt="chat2Data">
+</p>
 
-实现位于 `common/errorHandler.h` 和 `common/errorHandler.cc`，接口使用 `chat2Data` 命名空间。
-已定义 `ErrorCode::SUCCESS = 0` 和用户服务的业务错误码；其余子服务保留错误码及描述映射区域。
+<h1 align="center">chat2Data</h1>
 
-- `error2String` 通过 `std::unordered_map` 查询描述；未定义的错误码返回“未知错误”。
-- `getServiceName` 对 SUCCESS 直接返回“操作成功”；其余按 100~799 的七个服务区间识别服务，范围外返回“未知服务”。
-- `Chat2DataException` 保存错误码和格式化消息，不重复保存原始描述；`getErrorCode() const noexcept` 返回原始错误码。
-- `what()` 返回对象持有的“[服务名称]: 错误描述符”消息，SUCCESS 对应“[操作成功]: 操作成功”。
+<p align="center">
+  用自然语言分析 Excel、MySQL 和 SQLite 数据，在对话中查看图表、追问细节、回顾结果。
+</p>
 
-## UUID
+<p align="center">
+  <a href="#分析示例">分析示例</a> ·
+  <a href="#快速开始">快速开始</a> ·
+  <a href="#系统架构">系统架构</a> ·
+  <a href="#服务配置">服务配置</a> ·
+  <a href="#接口示例">接口示例</a> ·
+  <a href="#开发与测试">开发与测试</a> ·
+  <a href="#常见问题">常见问题</a>
+</p>
 
-`common/utils.h` 中的 `chat2Data::Utils::uuid()` 将 8 字节数据编码为 `xxxx_xxxxxxxx_yyyy` 格式的 18 字符字符串。
-前 6 字节来自线程独立的 `std::mt19937`，使用操作系统 `/dev/urandom` 播种；后 2 字节来自进程内共享的原子计数器。
-计数从 `0000` 开始，到 `ffff` 后回到 `0000`，进程重启时重新从零开始。类本身仅提供静态方法，没有成员变量。
-随机源不可用时异常向上传播，初始化失败后可以重试；不返回缺少随机数据的标识。
+## 分析示例
 
-## 网关接口层（当前阶段）
+> 2 月哪个地区的销售额环比增幅最大？用分组柱状图对比各地区 1 月和 2 月的销售额。
 
-`svc_gatewayService/gatewayServiceImpl.h` 和 `.cc` 在 `GatewayService` 命名空间中定义并绑定 API.md 的 32 条路由。
-`GET /health` 返回 `status`、`service` 和运行时 Unix 秒级 `timestamp`。
-九个用户接口已通过 `UserService_Stub` 调用对应 RPC，处理函数使用任务约定的 `handle*` 命名。
-退出登录和获取用户信息先调用 `IsSessionValid`，鉴权失败立即结束；用户信息接口按 API.md
-使用 POST 查询参数，并将 `userId` 原样传给用户业务层处理资料访问权限。
-十一个文件接口通过共用 `authenticateSession` 鉴权，再调用 `FileService_Stub`；用户身份来自鉴权结果。
-上传和下载使用 brpc attachment 保留二进制内容；下载先查询详情取得原文件名。
-新增 `GET /api/file/sqlite/info` 返回 FastDFS ID，`GET /api/file/worksheet/tables` 返回工作表表名映射。
-文件服务已接入数据库 RPC 完成导入、预览和删除。`POST /api/file/chat/map` 由网关顺序调用文件详情查询、
-AI 会话绑定和 Excel 文件入口更新。SQLite 只执行前两步。详见[绑定顺序和重试](svc_fileService/README.md#文件与会话关联)。
-五个数据库 HTTP 接口已接入数据库服务。网关通过 `AIService_Stub` 获取模型、创建会话、查询列表、
-读取历史和删除会话。`POST /api/ai/sendStreamMessage` 验证登录后通过 HTTP 向 AI 服务发送消息，
-逐块转发 SSE，具体约定见[流式发送](#流式发送)。
-创建会话时默认 `sessionType=excel`，数据库场景传 `database` 和 JSON 字符串 `dbConnectionInfo`。
-会话列表包含场景和摘要。数据库连接信息可能含密码，网关只在本人读取该会话历史时返回，并设置
-`Cache-Control: no-store`。
-接口对象由 `GatewayServer` 使用 `std::unique_ptr` 独占管理，构造前初始化 bitelog，并注入非空的
-`biterpc::SvcChannels` 和
-`bitesvc::SvcWatcher`；构造函数只保存组件，不连接 Etcd 或启动监控。
-网关可执行文件输出到 `svc_gatewayService/build/gatewayService`；静态资源使用同目录下的 `www`，
-即 `svc_gatewayService/build/www`，完整路径解析失败时回退到 `/www`。
-前端源码位于 `svc_gatewayService/www`，运行时需放置或链接到可执行文件旁的 `www`；
-来源、许可证和本地适配记录见 `svc_gatewayService/frontendSource.md`。
-JSON 读写复用当前脚手架的 `bitejson::unserialize/serialize`（位于 `json_util.h/.cc`）。
-网关仅检查字段是否存在以及 JSON 类型；邮箱、密码等业务取值约束由用户业务层负责。
-请求 ID 必须是非空字符串；用户信息查询中的三个参数必须各出现一次。
-HTTP 结构错误使用 HTTP 400 和 API.md 的 `errorCode=400`；节点或 RPC 故障使用 HTTP 503 和
-`errorCode=503`；无效后端响应或序列化失败使用 HTTP 500 和 `errorCode=500`。
-用户、文件、数据库和 AI RPC 的业务错误使用 HTTP 200，并保留后端业务码和描述；鉴权判定无效使用 HTTP 401 和
-`USER_SESSION_INVALID=113`。HTTP 状态与业务错误码分别设置，删除文件成功返回“删除成功”，其他成功描述为空。
-每次用户 RPC 设置 5000 毫秒超时并关闭自动重试，避免重复注册、发验证码或创建登录会话。
-文件、数据库和 AI RPC 各自使用 30000 毫秒超时，同样关闭自动重试。
-HTTP 响应沿用入口的 requestId，网关不再比较后端响应的 request_id；通信失败和业务错误仍正常处理。
-路由绑定时挂载静态目录；目录不存在时记录警告，仍然注册全部 API。
-路由绑定只在监听前串行调用一次；命名路径参数 `:fileId` 对应 API.md 的 `{fileId}`。
+在「智能Excel助手」中上传 `销售明细.xlsx`，预览工作表后选定模型，发送上面的问题。可将下表复制到空白工作簿中试用，第一行保留为表头。
 
-`GatewayServer` 构造时保存监听配置，由友元 `GatewayServerBuilder` 通过私有 setter 移入 HTTP 和接口实例。
-路由通过 `[this]` 访问接口对象；服务器独占组件，先停止并回收 HTTP 线程，再销毁 HTTP 路由和接口对象。
-组件只能在绑定路由前注入；`bindRoutes()` 在停止状态下重复调用不会重复注册。
-`start()` 启动成功或已经运行时返回 `true`，端口绑定或监听启动失败返回 `false`；组件未就绪时抛出异常。
-`stop()` 完整停止 HTTP 和服务发现，等待已有 HTTP 请求结束后取消监控并回收初始化线程。
-重复停止安全，析构时调用同一停止流程；运行状态直接查询 httplib，不另外维护原子标记。
-`isRunning()` 和 `getPort()` 查询不输出日志；运行状态由实际启停和监听线程退出时记录，
-重复 `start()` 或已完整停止后的 `stop()` 不再重复打印相同状态。
-`GatewayServerBuilder` 保存信道管理器、服务发现对象和构建结果，设置 HTTP 读写超时为 300 秒。
-重复 `build()` 复用同一服务器，已停服则重新启动；成功构建后禁止修改配置。
-首次构建失败时清理本次成员状态，允许修改配置后重试。
-`SvcWatcher` 已提供幂等的 `stop()`：唤醒连接重试，等待初始化阶段退出，再取消监控并等待在途回调完成。
-探测和快照 RPC 设置 1 秒超时；停止后的监控对象不能重新启动，重新监控时创建新实例。
-网关持有服务发现初始化线程，公开 `stop()` 就会先调用监控的 `stop()`，再 `join()`。
-即使 HTTP 未启动或已经意外结束，也会停止尚在初始化或重连的监控。
-同一服务器再次 `start()` 时重新创建 `SvcWatcher` 和 `SvcChannels`，读取新的服务快照，
-避免停服期间丢失下线事件后沿用过期节点。接口对象地址保持不变，只在 HTTP 尚未监听时更新组件引用。
-Builder 成功构建后释放临时组件引用，保留服务器和配置；重复 `build()` 复用服务器并恢复服务发现。
-启动失败会同时回收 HTTP 和服务发现，修正端口等问题后可以重试。
-停止操作必须在控制线程中执行，不能放到信号处理函数、初始快照回调或事件回调中。
-`main.cc` 定义 gflags 配置并处理 SIGINT/SIGTERM；信号处理函数只记录信号，主循环完成日志和停服操作。
-CMake 目标包括接口库 `gateway_service_impl`、服务器库 `gateway_server` 和可执行目标 `gateway_service`。
-根构建会从真实源码目录旁的 `../../cpp-microservice-scaffold/install-release` 查找已安装的脚手架，
-从工作区的符号链接入口配置时也适用。其他安装位置可用 `CMAKE_PREFIX_PATH` 或 `bite_scaffold_DIR` 指定。
+| 月份 | 地区 | 销售额 |
+| --- | --- | ---: |
+| 1 月 | 华东 | 12000 |
+| 1 月 | 华南 | 8000 |
+| 2 月 | 华东 | 14400 |
+| 2 月 | 华南 | 10400 |
 
-## 单独使用服务发现停止接口
+**华南的增幅最大**，从 8,000 元增至 10,400 元，增长 **30%**。同期华东增长 **20%**。
 
-已有的 `std::shared_ptr<bitesvc::SvcWatcher> watcher` 可以按以下顺序管理初始化线程：
+接着问「如果按增长金额排名，结论还一样吗？」这次两个地区应当并列，销售额都增加了 **2,400 元**。
+
+| 数据源 | 网页入口 | 使用方式 |
+| --- | --- | --- |
+| Excel | 智能Excel助手 | 上传 `.xlsx`，预览工作表，按文件发起分析 |
+| MySQL | 智能DB助手 | 填写连接信息，从已有数据库选择表 |
+| SQLite | 智能DB助手 | 上传 `.db` 文件，建立连接后选择表 |
+
+默认单个上传文件上限为 10 MiB，可用 `--max_file_bytes` 调整。分析过程通过 Server-Sent Events（SSE）逐段返回。可以在「结果分析」中查看图表，从「历史会话」继续提问，也可以请求将最近一次完整分析发送到邮箱。
+
+## 快速开始
+
+**已有运行环境**时，打开网关的 `/register.html` 注册账号，或从 `/login.html` 登录。页面和 API 使用同一个地址。在虚拟机中部署时，浏览器使用虚拟机的 IP 和映射到网关的宿主机端口。
+
+**从源码构建**时，以下命令适用于已安装项目依赖的 Linux 开发环境。先进入仓库的 `chat2Data/` 目录，后续命令均在这里执行。
+
+### 1. 准备依赖
+
+| 类别 | 依赖 |
+| --- | --- |
+| 编译与代码生成 | C++17、CMake 3.16+、pkg-config、Protobuf 与 `protoc`、ODB 编译器与 `libodb-mysql` |
+| 基础组件 | 已安装的 `bite_scaffold`（含 brpc 和服务发现）、同仓库的 [ChatSDK](../cpp-ai-chat-sdk/) |
+| 数据与网络 | MySQL 客户端开发库、SQLite3、OpenXLSX 与 miniz、cpp-httplib、libcurl、OpenSSL、libxcrypt |
+| 运行服务 | Etcd、MySQL、Redis、FastDFS Tracker 和 Storage、至少一个可用模型。邮件功能还需 SMTP |
+
+[CMake 入口](./CMakeLists.txt) 会在仓库同级的 `cpp-microservice-scaffold/install-release` 查找脚手架。安装在其他位置时，给配置命令追加 `-DCMAKE_PREFIX_PATH=/path/to/install-release`。外部脚手架的 RPC 和 FastDFS 适配见[补丁说明](./patches/README.md)。
+
+### 2. 构建并试跑网关
+
+```bash
+cmake -S . -B build/release -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
+cmake --build build/release --target gateway_service --parallel 2
+
+# 网关在可执行文件旁查找 www，保留已有目录或符号链接。
+if [ ! -e svc_gatewayService/build/www ] && [ ! -L svc_gatewayService/build/www ]; then
+    ln -s ../www svc_gatewayService/build/www
+fi
+
+./svc_gatewayService/build/gatewayService \
+    --gateway_host=127.0.0.1 --gateway_port=9000 --etcd_addr=http://dev-etcd:2379
+```
+
+在同一环境的另一个终端检查网关和前端资源。
+
+```bash
+curl -fsS http://127.0.0.1:9000/health
+curl -fsS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:9000/login.html
+```
+
+预期健康检查返回 `"status":"healthy"`、`"service":"GatewayService"` 和秒级 `timestamp`，登录页返回 `200`。这两项检查只覆盖 HTTP 服务和静态资源。登录、上传与分析还需启动下文的业务服务。
+
+在 Docker 中通过端口映射访问时，将 `--gateway_host` 设为 `0.0.0.0` 并发布容器的 `9000` 端口。切换监听地址前，先用 `Ctrl+C` 停止试跑的网关。
+
+### 3. 构建业务服务并准备数据库
+
+```bash
+cmake --build build/release --parallel 2
+```
+
+构建会生成实体映射和建表 SQL。服务启动时不会自动创建业务表。**首次部署到空库**时，创建 MySQL 业务库（默认名为 `chat2Data`），按顺序检查并导入 `data/sql/` 下的脚本。
+
+| 顺序 | 脚本 | 用途 |
+| --- | --- | --- |
+| 1 | `userEntity.sql`、`sessionEntity.sql` | 用户、登录会话 |
+| 2 | `fileInfoEntity.sql` | 上传文件及存储标识 |
+| 3 | `worksheetEntity.sql`、`chatSessionEntity.sql` | 工作表映射和聊天会话，外键依赖文件表 |
+
+> [!WARNING]
+> `userEntity.sql` 和 `sessionEntity.sql` 包含 `DROP TABLE IF EXISTS`。**已有数据的库请勿重跑初始化脚本。** 升级前备份并核对表结构，旧版会话表的 `bindingOrder` 字段及索引按[增量迁移说明](./svc_fileService/README.md#会话表部署)处理。
+
+准备好数据库后，按照[服务配置](#服务配置)启动后端，再登录网页完成一次[示例分析](#分析示例)。
+
+## 系统架构
+
+网关负责网页、HTTP 接口和登录鉴权。六个后端服务向 Etcd 注册，常规调用通过 brpc 和 Protobuf 完成。下图展示一次 Excel 分析的主要调用，箭头指向被调用方。
+
+```mermaid
+flowchart LR
+    Web["浏览器"] -->|HTTP| GW["网关"]
+    GW -->|校验登录| User["用户服务"]
+    GW -->|上传与预览| File["文件服务"]
+    File -->|解析工作表| Excel["Excel 解析服务"]
+    File -->|导入数据| DB["数据库服务"]
+    GW -->|发送消息| AI["AI 服务"]
+    AI -->|工作表映射| File
+    AI -->|表结构、采样与查询| DB
+    AI -->|生成 SQL 与总结| Model["语言模型"]
+    AI -->|按需发送结果| Mail["通知服务"]
+```
+
+1. **导入**　文件服务将原件保存到 FastDFS。解析服务凭存储 ID 下载工作簿，识别表头和列类型。数据库服务把各工作表导入 MySQL。
+2. **查询**　AI 服务按文件读取工作表映射，取表结构和每张表最多 5 行样本，让模型生成 SQL。SQL 通过校验后交给数据库服务执行。
+3. **回答**　模型根据查询结果生成解释和图表配置。网关通过 HTTP 转发 AI 服务的 SSE 数据，浏览器逐段呈现结果。
+
+MySQL 和 SQLite 会话直接使用所选连接与数据表，跳过 Excel 工作表解析。SQLite 文件由数据库服务从 FastDFS 下载。
+
+> [!IMPORTANT]
+> 选择外部模型前，确认表结构、样本和查询结果允许发送给该模型。数据库连接信息可能包含密码，会保存在 MySQL 和 Redis 中。当前共享连接 `excel_default` 的[表级权限检查尚不完整](./svc_dbService/README.md#待修复的-excel_default-共享连接表级鉴权问题)，请在隔离环境中使用测试数据，避免向互不信任的用户开放共享实例。
+
+## 服务配置
+
+下表列出各进程的默认端口和 **Etcd 注册名**。注册名区分大小写，配置服务发现时请使用表中的拼写。点击服务名可查看对应的实现或部署说明。
+
+| 服务 | 端口 | 注册名 | CMake 目标 | 地址参数 |
+| --- | ---: | --- | --- | --- |
+| [网关](./svc_gatewayService/gatewayServiceImpl.cc) | 9000 | 无 | `gateway_service` | `--gateway_host` 和 `--gateway_port` 控制监听 |
+| [用户](./svc_userService/README.md) | 9001 | `userService` | `user_service` | `--user_addr` |
+| [通知](./svc_notifyService/README.md) | 9002 | `NotifyService` | `notify_service` | `--notify_addr` |
+| [Excel 解析](./svc_excelParserService/README.md) | 9003 | `ExcelParserService` | `excel_parser_service` | `--service_addr` |
+| [文件](./svc_fileService/README.md) | 9004 | `FileService` | `file_service` | `--service_addr` |
+| [数据库](./svc_dbService/README.md) | 9005 | `DataBaseService` | `db_service` | `--service_addr` |
+| [AI](./svc_aiService/main.cc) | 9006 | `AiService` | `ai_service` | `--service_addr` |
+
+### 地址与凭据
+
+- **服务发现**　开发环境默认连接 `http://dev-etcd:2379`。通知服务用 `--registry_addr` 注册，用户服务用 `--registry_addr` 注册、用 `--etcd_addr` 发现依赖，其余服务使用 `--etcd_addr`。
+- **节点地址**　六个后端默认公布 `172.18.0.6` 和各自的端口，适用于当前同容器部署。换机器或拆分容器后，按上表分别传入调用方可达的 `IP:端口`。用户、通知和其余后端的监听端口分别由 `--user_port`、`--notify_port` 和 `--listen_port` 指定，需与公布地址匹配。
+- **数据服务**　默认地址为 `dev-mysql:3306`、`dev-redis:6379` 和 `dev-tracker:22122`。按需覆盖 `--mysql_host`、`--redis_host` 和 `--fdfs_trackers`。文件、解析、数据库三个服务应连接同一套 FastDFS。
+- **凭据**　以下命令使用 gflags 的 `--fromenv`。在对应终端预先导出 `FLAGS_mysql_password` 和 `FLAGS_redis_password`。通知服务使用独立的本地配置文件，按[邮件配置说明](./svc_notifyService/README.md#构建与启动)设置发件账户、SMTP 地址和授权码。
+
+### 启动后端
+
+先确认 Etcd、MySQL、Redis 和 FastDFS 可达。以下示例沿用上述地址，每条 `./` 开头的命令会占用一个终端，请分别启动。网关使用[快速开始](#快速开始)中的命令，已运行时无需重复启动。
+
+```bash
+# 通知与 Excel 解析
+./build/release/svc_notifyService/notifyService --flagfile=svc_notifyService/mail.local.conf
+
+./build/release/svc_excelParserService/excelParserService
+
+# 数据库、用户与文件
+./build/release/svc_dbService/dbService --fromenv=mysql_password
+
+./build/release/svc_userService/userService --fromenv=mysql_password,redis_password
+
+./build/release/svc_fileService/fileService --fromenv=mysql_password,redis_password
+
+# AI 服务。将 Ollama 地址改为 AI 进程实际可访问的模型端点。
+./build/release/svc_aiService/aiService --fromenv=mysql_password,redis_password \
+    --chat_db="$PWD/aiChat.db" --ollama_endpoint=http://127.0.0.1:11434 --ollama_model=qwen2.5:7b
+```
+
+ChatSDK 将对话和消息写入 `--chat_db` 指定的 SQLite 文件。重启时应指向同一份可写文件，重建容器前应确认该路径已持久化。MySQL 保存会话归属和重连信息，Redis 缓存会话元数据，默认有效期为 3 天。
+
+<details>
+<summary>切换模型及核对请求地址</summary>
+
+AI 服务启动时读取以下配置。在线模型缺少对应密钥时会跳过注册。只使用在线模型时，给 AI 服务传入 `--ollama_model=` 禁用本地模型。
+
+| 提供方 | 当前注册的模型名 | 配置 |
+| --- | --- | --- |
+| Ollama | `qwen2.5:7b` | `--ollama_endpoint`、`--ollama_model` |
+| DeepSeek | `deepseek-flash` | `FLAGS_deepseek_key` |
+| GPT | `gpt-6-sol` | `FLAGS_gpt_key`、可选的 `FLAGS_gpt_endpoint` |
+| Qwen | `qwen3.8-flash` | `FLAGS_qwen_key` |
+
+当前 ChatSDK 中 GPT 和 Qwen 的默认请求域名分别为 `api.hopeplay.online` 和 `maas.qianwenaiapi.com`。配置密钥前请核对服务提供方与目标地址。修改后重启 AI 服务并刷新页面，发送一条消息确认推理可用。
+
+</details>
+
+## 接口示例
+
+网关路由定义在 [gatewayServiceImpl.cc](./svc_gatewayService/gatewayServiceImpl.cc)，内部 RPC 消息定义在 [proto/](./proto/)。以下是 Excel 分析涉及的主要 HTTP 请求，均使用 `POST`，每次请求都应带上非空的 `requestId` 便于排查。
+
+| 操作 | 路径 | 关键字段或结果 |
+| --- | --- | --- |
+| 密码登录 | `/api/user/passwd/login` | 传入 `username` 和 `password`，得到 `result.sessionId` |
+| 选择模型 | `/api/ai/models` | 传入 `sessionId`，从 `result.modelList` 选取 `modelName` |
+| 创建会话 | `/api/ai/session/create` | 传入 `sessionId`、`modelName`，默认场景为 `excel`，得到 `result.chatSessionId` |
+| 上传工作簿 | `/api/file/upload/info` → `/api/file/upload` | 先登记元数据取得 `fileId`，再上传文件内容 |
+| 绑定文件 | `/api/file/chat/map` | 传入 `sessionId`、`chatSessionId` 和 `fileId`，详见[绑定与重试](./svc_fileService/README.md#文件与会话关联) |
+| 发送消息 | `/api/ai/sendStreamMessage` | 按下例发送，逐段读取 SSE |
+| 恢复历史 | `/api/ai/history` | 使用 `sessionId` 和 `chatSessionId` 读取消息 |
+
+### 流式发送
+
+`sessionId` 标识登录会话，`chatSessionId` 标识一段对话，`fileId` 是文件服务返回的业务 ID。将下面三个占位值替换为同一账号下已绑定的实际 ID。`curl -N` 会关闭输出缓冲，便于观察每次增量。
+
+```bash
+curl -N http://127.0.0.1:9000/api/ai/sendStreamMessage \
+    -H 'Content-Type: application/json' \
+    --data-binary '{
+        "requestId": "sales-demo-01",
+        "sessionId": "<sessionId>",
+        "chatSessionId": "<chatSessionId>",
+        "chatType": "excel",
+        "fileId": "<fileId>",
+        "message": "按地区计算 2 月相对 1 月的销售额增长率，按增长率降序排列。"
+    }'
+```
+
+- `plain` 用于尚未绑定文件的 Excel 会话。`excel` 要求 `fileId` 与会话绑定一致。
+- `database` 用于 MySQL 和 SQLite。创建会话时传 `sessionType=database` 和 JSON 字符串 `dbConnectionInfo`，发送消息时附带 `dbType`（`MYSQL` 或 `SQLITE`）、`dbConnectId` 和逗号分隔的 `tableName`。
+- 事件以空行分隔。收到 `data: [DONE]` 表示本轮已保存并结束。收到 `data: {"error":"错误描述"}` 或在完成标记前断开时，先核对历史记录和实际执行结果，避免重复执行 SQL 或发送邮件。
+
+<details>
+<summary>HTTP 状态、业务错误码与内部调用</summary>
+
+普通 JSON 响应包含 `requestId`、`errorCode` 和 `errorMsg`。HTTP 200 仍可能携带业务错误，`errorCode=0` 表示业务成功。结构错误返回 400，登录失效返回 401（业务码 113），后端响应无效或序列化失败返回 500，节点不可用或 RPC 失败返回 503。错误码见 [errorHandler.h](./common/errorHandler.h)。
+
+网关调用用户 RPC 的超时为 5 秒，文件、数据库和 AI 普通 RPC 为 30 秒，均关闭自动重试。流式请求鉴权后由网关通过 HTTP 发往 `/chat2Data.AiService.AIService/SendMessage`，连接、读取、写入超时分别为 10、300、30 秒。内部接口信任网关注入的用户身份，只应允许受信任的服务访问。
+
+</details>
+
+## 开发与测试
+
+公共组件包括[业务错误码与异常](./common/errorHandler.cc)和[业务 ID 生成器](./common/utils.cc)。`Utils::uuid()` 生成形如 `xxxx_xxxxxxxx_yyyy` 的 18 字符标识，末尾 4 位来自进程内循环计数器。
+
+### 代码生成
+
+[协议定义](./proto/)变更后重新生成 Protobuf 代码，[实体定义](./data/)变更后重新生成 ODB 映射和 SQL。修改 [AI 提示词](./svc_aiService/prompt.md) 后重新构建并重启 AI 服务。
+
+```bash
+cmake --build build/release --target chat2_data_proto_codegen chat2_data_odb_codegen
+cmake --build build/release --target ai_service --parallel 2
+```
+
+`proto/protoCode/`、`data/odb/` 和 `data/sql/*.sql` 是生成结果。请修改源协议、实体头文件或 `.sql.in` 模板，避免直接编辑生成文件。前端资源和本地适配记录见[前端说明](./svc_gatewayService/frontendSource.md)与[上游许可](./svc_gatewayService/frontendLicense.txt)。
+
+### 选择测试
+
+需要 GTest。以下示例单独构建并运行公共组件与网关用户接口测试。网关用例在回环地址启动 HTTP 和模拟 RPC 服务，无需业务数据库。
+
+```bash
+cmake -S . -B build/tests -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTING=ON
+cmake --build build/tests --parallel 2 --target \
+    chat2_data_error_handler_test chat2_data_uuid_test chat2_data_gateway_user_test
+(
+    cd build/tests || exit 1
+    ctest -R '^chat2_data_(error_handler|uuid|gateway_user)_test$' --output-on-failure
+)
+```
+
+测试程序输出到各自的 [test/](./test/) 子目录。需要外部服务的集成用例请使用独立测试库。[AI 集成测试](./test/svc_aiService/)使用 `CHAT2DATA_MYSQL_PASSWORD` 和 `CHAT2DATA_REDIS_PASSWORD`，与服务启动所用的 `FLAGS_` 变量区分。
+
+<details>
+<summary>网关停止、重启与泄漏检测</summary>
+
+[GatewayServer](./svc_gatewayService/gatewayServer.cc) 在主线程收到退出请求后先停止 HTTP，等待请求结束，再停止服务发现并回收初始化线程。再次启动时创建新的 `SvcWatcher` 和信道集合，从 Etcd 重新获取快照。单独使用脚手架时，调用方仍负责回收自己创建的线程。
 
 ```cpp
 std::thread initialization([watcher] { watcher->watch(); });
-// 正常退出阶段：先让连接等待或事件监控结束，再回收调用方创建的线程。
+// 在控制线程结束监控，不要在信号处理函数或监控回调里等待自身退出。
 watcher->stop();
 initialization.join();
 ```
 
-`stop()` 返回后不会再发起业务回调，但调用方创建的线程仍由调用方负责 `join()`。
-并发和重复 `stop()` 会串行化底层取消操作，避免重复回收同一个事件线程。
+[网关启停测试](./test/svc_gatewayService/gatewayServerTest.cc) 对应目标 `chat2_data_gateway_server_test`，可通过 `ETCD_TEST_ENDPOINT` 指定测试用的 Etcd。既往网关与脚手架联调中，功能断言通过后，LeakSanitizer 仍报告 gRPC 相关分配未释放。根因待确认，判断结果时请同时检查进程退出码和泄漏报告。
 
-脚手架的停止接口测试位于 `cpp-microservice-scaffold/test/etcd/svcWatcherTest.cc`，可在容器中运行：
+</details>
 
-```bash
-cmake -S /home/dev/workspace/cpp-microservice-scaffold/test/etcd \
-    -B /home/dev/workspace/cpp-microservice-scaffold/test/etcd/build \
-    -DCMAKE_PREFIX_PATH=/home/dev/workspace/cpp-microservice-scaffold/install-release
-cmake --build /home/dev/workspace/cpp-microservice-scaffold/test/etcd/build --target svc_watcher_test -j 2
-/home/dev/workspace/cpp-microservice-scaffold/test/etcd/svcWatcherTest
-```
+## 常见问题
 
-网关完整停止与重启测试可通过以下命令运行，覆盖重复和并发停止、Etcd 不可达、
-原实例多轮启停、首次启动和重启失败回滚，以及真实 Etcd 的快照刷新和事件恢复：
-
-```bash
-cmake --build /home/dev/workspace/llm-microservice-data-platform/chat2Data/build \
-    --target chat2_data_gateway_server_test -j 2
-ctest --test-dir /home/dev/workspace/llm-microservice-data-platform/chat2Data/build \
-    -R '^chat2_data_gateway_server_test$' --output-on-failure
-```
-
-本轮网关 8 个用例的功能断言通过，7 个离线用例单独运行时包含泄漏检查也通过；
-整组运行仍由 LeakSanitizer 报告 23,259 字节未释放而返回失败，堆栈位于 gRPC 内部，根因待确认。
-
-实时事件测试默认使用 `http://dev-etcd:2379`，可通过 `ETCD_TEST_ENDPOINT` 覆盖。
-测试默认启用 AddressSanitizer 和 UndefinedBehaviorSanitizer。当前 14 个功能用例的断言全部通过，
-但整组运行的 LeakSanitizer 仍报告 93,036 字节未释放，堆栈位于 gRPC 内部，根因尚未完全确认。
-因此测试进程仍返回非零，不能把功能断言通过视为无泄漏验证通过；保留检测，不添加屏蔽规则。
-
-
-## 启动网关
-
-在 chat2Data 模块目录构建后运行：
-
-```bash
-./svc_gatewayService/build/gatewayService --gateway_host=0.0.0.0 --gateway_port=9000 \
-    --etcd_addr=http://dev-etcd:2379 --log_level=2
-```
-
-默认服务名依次为 `userService`、`FileService`、`DataBaseService`、`AiService`，可通过
-`--user_service`、`--file_service`、`--db_service`、`--ai_service` 覆盖。
-六个 RPC 服务的 main.cc 默认向 Etcd 公布 `172.18.0.6`，端口依次为用户 9001、通知 9002、
-Excel 解析 9003、文件 9004、数据库 9005、AI 9006。启动时核对容器实际地址和外部参数文件。
-用户、通知和其余服务分别使用 `--user_addr`、`--notify_addr`、`--service_addr` 覆盖注册地址。
-浏览器通过虚拟机 IP 和映射端口访问网关，网关继续监听容器内的 `0.0.0.0:9000`。
-`--gateway_port=0` 可由系统分配端口，实际端口会写入启动日志。
-日志参数还包括 `--log_async`、`--log_format`、`--log_path`。
-`GET /health` 表示 HTTP 网关可用，不代表四个后端业务服务或 Etcd 均已就绪。
-按 Ctrl+C 或发送 SIGTERM 时，主线程会停止 HTTP 服务后退出。
-
-## AI 会话服务
-
-先在业务库建好 `tbl_fileInfo`，再使用 ODB 生成的 `data/sql/chatSessionEntity.sql` 创建会话表及文件外键。
-服务启动不会自动建表。旧库升级前用 `SHOW CREATE TABLE tbl_chatSession` 核对字段和索引。
-如果同时缺少 `bindingOrder` 和 `chatSession_file_order_i`，可在业务库执行一次以下增量更新。
-即使创建的是空白会话，ODB 查询也会读取该字段，缺失时 MySQL 报 1054，AI 服务返回 601。
-
-```sql
-ALTER TABLE tbl_chatSession
-  ADD COLUMN bindingOrder BIGINT UNSIGNED NOT NULL DEFAULT 0 AFTER fileId,
-  ADD INDEX chatSession_file_order_i (fileId, bindingOrder);
-```
-
-ChatSDK 的 SQLite 文件保存会话和消息，重启时须继续使用同一个可写文件。
-MySQL 保存用户归属和重连信息，Redis 按 `chat_session:<聊天会话 ID>` 缓存三天。
-数据库连接信息按原始字符串保存，需要限制对 MySQL、Redis 的访问。
-
-### 流式发送
-
-网页调用 `POST /api/ai/sendStreamMessage`，传入 `requestId`、`sessionId`、`chatSessionId`、
-`chatType`、`message` 和当前场景需要的字段。数据库会话建议传入 `dbType`，取值为 `MYSQL` 或 `SQLITE`。
-旧版网页省略该字段时，网关额外查询一次会话历史，根据有无绑定文件区分 SQLite 和 MySQL。
-
-网关验证登录后通过 HTTP 调用 AI 服务的 `POST /chat2Data.AiService.AIService/SendMessage`。
-连接、读取和写入超时分别为 10、300 和 30 秒。网关不重试发送，以免重复执行 SQL 或发送邮件。
-请求使用 `application/json`，按 `proto/aiService.proto` 填写 `request_id`、登录会话 `session_id`、
-鉴权所得的 `user_id`、聊天会话 `chat_session_id`、场景 `chat_type` 和正文 `message`。
-这个内部接口信任调用方提供的用户身份，只应对受信任的服务开放。
-
-- `plain` 用于尚未绑定文件的 Excel 会话，SDK 自动保存用户问题和模型回复。
-- `excel` 的 `file_id` 必须与会话绑定的文件一致。文件服务提供工作表名，查询使用 `excel_default`。
-- `database` 传入 `db_type`（`MYSQL` 或 `SQLITE`）、`db_connect_id` 和以逗号分隔的 `table_name`。
-
-分析会将表结构、每张表最多五行样本以及查询结果分阶段发给配置的模型。修改
-`svc_aiService/prompt.md` 后需重新构建服务。用户问题、分析正文和带 `chartType` 的最终图表逐条保存。
-若保存中断，已提交的消息会保留，可按聊天会话 ID 和保存阶段查日志。邮件请求复用最近一次完整分析，
-通知服务受理表示进入发送队列，实际送达情况需查看通知服务日志。
-
-开流前失败返回协议中的错误码。开流后每个 SSE 事件以空行结束，`data: ` 后是本次增量。
-整轮保存完成后只发送一次 `data: [DONE]`。开流后出错会发送 `data: {"error":"错误描述"}` 并关闭流。
-当前 brpc 对带字段的响应会记录 `response_attachment ... will be ignored`，
-表示自动生成的普通响应被忽略。客户端只接收流式正文。
-
-### 构建和测试
-
-在 `chat2Data` 目录构建并启动服务。以下命令通过环境变量 `FLAGS_mysql_password` 和
-`FLAGS_redis_password` 读取凭据。AI 进程启动时自动读取已导出的模型密钥，显式传入的参数优先。
-缺少某项密钥时跳过对应的在线模型。修改配置后重启 AI 服务，再刷新网页获取模型列表。
-
-| 环境变量 | 默认注册的模型 | 可选设置 |
-| --- | --- | --- |
-| `FLAGS_deepseek_key` | `deepseek-flash` | 使用 SDK 的 DeepSeek 服务地址 |
-| `FLAGS_gpt_key` | `gpt-6-sol` | `FLAGS_gpt_endpoint` 可指定服务地址 |
-| `FLAGS_qwen_key` | `qwen3.8-flash` | 使用 SDK 的 Qwen 服务地址 |
-| 无需密钥 | `qwen2.5:7b` | `--ollama_model`、`--ollama_endpoint` 可覆盖本地配置 |
-
-当前 SDK 的 GPT 和云端 Qwen 默认地址分别为 `api.hopeplay.online` 和 `maas.qianwenaiapi.com`。
-调用前请确认密钥适用于相应服务。模型注册成功只表示本地配置已加载。
-
-```bash
-cmake -S . -B build/aiRelease -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
-cmake --build build/aiRelease --target ai_service gateway_service chat2_data_ai_rpc_test chat2_data_gateway_ai_test
-./build/aiRelease/svc_aiService/aiService --chat_db="$PWD/aiChat.db" --fromenv=mysql_password,redis_password
-```
-
-网关测试通过回环地址调用测试 RPC。流式测试使用本地模拟模型和通知服务，不会对外发信。
-AI 集成测试使用 `CHAT2DATA_MYSQL_PASSWORD` 和
-`CHAT2DATA_REDIS_PASSWORD`，在独立测试库中检查数据和缓存，缺少凭据时跳过依赖后端的用例。
-
-```bash
-ctest --test-dir build/aiRelease -R 'chat2_data_(gateway_ai|ai_rpc)_test' --output-on-failure
-```
-
-## Protobuf 代码生成
-
-协议源码在真实 Git 仓库的 `chat2Data/proto` 中维护；工作区的 `notifyService.proto` 已链接到该目录。
-`proto/CMakeLists.txt` 自动收集此目录下的 `.proto`，生成的 `.pb.h/.pb.cc` 统一放入 `proto/protoCode`。
-`protoCode` 只放生成代码，CMake 缓存、对象文件和静态库统一使用根目录的 `build`。
-
-新增或修改协议后执行：
-
-```bash
-cd /home/dev/workspace/llm-microservice-data-platform/chat2Data
-cmake -S . -B build
-cmake --build build --target chat2_data_proto_codegen
-```
-
-例如 `notifyService.proto` 会生成 `proto/protoCode/notifyService.pb.h` 和
-`proto/protoCode/notifyService.pb.cc`。需要同时编译协议静态库时，构建 `chat2_data_proto` 目标。
-
-仅生成这一个文件也可以直接使用 Protobuf 编译器：
-
-```bash
-mkdir -p proto/protoCode
-protoc --proto_path=proto --cpp_out=proto/protoCode proto/notifyService.proto
-```
-
-其中 `--proto_path` 指定协议搜索目录，`--cpp_out` 指定生成代码目录。
-不要将 `proto/protoCode` 用作 `cmake -B` 的构建目录，也无需在 `svc_userService/build` 重复配置项目。
-
-## 构建与测试
-
-本模块沿用现有脚手架的 C++17 标准；公共工具不需要启动服务或链接整个脚手架。
-
-```bash
-cmake -S . -B build -DBUILD_TESTING=ON \
-    -DCMAKE_PREFIX_PATH=/home/dev/workspace/cpp-microservice-scaffold/install-release
-cmake --build build --parallel 2
-ctest --test-dir build --output-on-failure
-```
-
-当前容器中可省略上述 `CMAKE_PREFIX_PATH` 参数；从子模块独立配置网关时仍需显式传入安装位置。
-
-可执行文件直接生成在各自测试源码目录；编译中间文件仍由现有 CMake 构建目录管理。
-在模块根目录完成首次配置后，可进入对应目录单独编译并直接运行：
-
-```bash
-cd /home/dev/workspace/chat2DataProj/chat2data-tech/chat2Data/test/other/errorHandler
-cmake --build /home/dev/workspace/llm-microservice-data-platform/chat2Data/build --target chat2_data_error_handler_test
-./errorHandlerTest
-
-cd /home/dev/workspace/chat2DataProj/chat2data-tech/chat2Data/test/other/uuid
-cmake --build /home/dev/workspace/llm-microservice-data-platform/chat2Data/build --target chat2_data_uuid_test
-./uuidTest
-```
-
-CTest 使用相同的测试可执行文件和测试目录；生成的二进制文件不纳入 Git 版本管理。
-
-用户网关测试位于 `test/svc_gatewayService/userService/gatewayUserServiceTest.cc`，使用本机真实
-HTTP 和 brpc 监听、记录型用户服务覆盖九个接口的字段映射、结果格式、业务及通信错误、
-JSON 类型、查询参数、鉴权短路和静态资源挂载，不依赖 MySQL、Redis 或 Etcd。
-文件网关测试位于 `test/svc_gatewayService/fileService/gatewayFileServiceTest.cc`，目标名为
-`chat2_data_gateway_file_test`，覆盖十一项 HTTP/RPC 转换、可信身份、二进制附件、分页及错误响应，
-还会验证会话绑定的调用顺序、失败中止和重试。测试使用本地模拟 RPC 服务。
-
-```bash
-cmake --build build --target chat2_data_gateway_user_test
-ctest --test-dir build -R '^chat2_data_gateway_user_test$' --output-on-failure
-```
-
-网关也支持单独配置，复用同一套 Proto 生成与链接规则：
-
-```bash
-cmake -S svc_gatewayService -B svc_gatewayService/build \
-    -DCMAKE_PREFIX_PATH=/home/dev/workspace/cpp-microservice-scaffold/install-release
-cmake --build svc_gatewayService/build --parallel 2
-```
-
-
-源码在 `/home/dev/workspace/llm-microservice-data-platform/chat2Data` 中进行版本管理。
-工作区 `/home/dev/workspace/chat2DataProj/chat2data-tech/chat2Data` 的 `common`、`test`、`CMakeLists.txt`
-链接到本模块，任务文档保留在工作区原来的 `prompt/common/` 中。
+| 现象 | 优先检查 |
+| --- | --- |
+| `/health` 正常，页面返回 404 | 确认 `svc_gatewayService/build/www` 指向[前端目录](./svc_gatewayService/www/)，目录中应有 `index.html` 和 `login.html` |
+| 登录或分析返回 503 | 核对 Etcd 注册名、网关看到的节点地址和调用方到实际端口的连通性，尤其是容器重建后 |
+| 上传 Excel 返回 212 | 先查文件服务日志中的失败 RPC，再查解析服务、数据库服务和 FastDFS 的存活节点，参见[上传排障记录](./svc_fileService/README.md#excel-上传返回-212) |
+| AI 服务返回 601，MySQL 报 1054 | 用 `SHOW CREATE TABLE tbl_chatSession` 检查 `bindingOrder`，按[会话表部署说明](./svc_fileService/README.md#会话表部署)核对旧库 |
+| 重启后会话存在，历史消息缺失 | 核对 `--chat_db` 指向的绝对路径、挂载目录和读写权限 |
+| 邮件已受理但未送达 | 受理仅表示进入队列，检查[通知服务](./svc_notifyService/README.md)的投递日志与 SMTP 配置 |
