@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="./svc_gatewayService/www/images/favicon.svg" width="72" height="72" alt="chat2Data">
+  <img src="./svc_gatewayService/www/images/favicon.svg" width="72" height="72" alt="DataPilot">
 </p>
 
-<h1 align="center">chat2Data</h1>
+<h1 align="center">DataPilot</h1>
 
 <p align="center">
   用自然语言分析 Excel、MySQL 和 SQLite 数据，在对话中查看图表、追问细节、回顾结果。
@@ -54,7 +54,7 @@
 | 类别 | 依赖 |
 | --- | --- |
 | 编译与代码生成 | C++17、CMake 3.16+、pkg-config、Protobuf 与 `protoc`、ODB 编译器与 `libodb-mysql` |
-| 基础组件 | 已安装的 `bite_scaffold`（含 brpc 和服务发现）、同仓库的 [ChatSDK](../cpp-ai-chat-sdk/) |
+| 基础组件 | 已安装的 `bite_scaffold`（含 brpc 和服务发现）、同仓库的 [LLMKit](../cpp-ai-chat-sdk/) |
 | 数据与网络 | MySQL 客户端开发库、SQLite3、OpenXLSX 与 miniz、cpp-httplib、libcurl、OpenSSL、libxcrypt |
 | 运行服务 | Etcd、MySQL、Redis、FastDFS Tracker 和 Storage、至少一个可用模型。邮件功能还需 SMTP |
 
@@ -175,7 +175,7 @@ MySQL 和 SQLite 会话直接使用所选连接与数据表，跳过 Excel 工�
     --chat_db="$PWD/aiChat.db" --ollama_endpoint=http://127.0.0.1:11434 --ollama_model=qwen2.5:7b
 ```
 
-ChatSDK 将对话和消息写入 `--chat_db` 指定的 SQLite 文件。重启时应指向同一份可写文件，重建容器前应确认该路径已持久化。MySQL 保存会话归属和重连信息，Redis 缓存会话元数据，默认有效期为 3 天。
+LLMKit 将对话和消息写入 `--chat_db` 指定的 SQLite 文件。重启时应指向同一份可写文件，重建容器前应确认该路径已持久化。MySQL 保存会话归属和重连信息，Redis 缓存会话元数据，默认有效期为 3 天。
 
 <details>
 <summary>切换模型及核对请求地址</summary>
@@ -189,7 +189,7 @@ AI 服务启动时读取以下配置。在线模型缺少对应密钥时会跳�
 | GPT | `gpt-6-sol` | `FLAGS_gpt_key`、可选的 `FLAGS_gpt_endpoint` |
 | Qwen | `qwen3.8-flash` | `FLAGS_qwen_key` |
 
-当前 ChatSDK 中 GPT 和 Qwen 的默认请求域名分别为 `api.hopeplay.online` 和 `maas.qianwenaiapi.com`。配置密钥前请核对服务提供方与目标地址。修改后重启 AI 服务并刷新页面，发送一条消息确认推理可用。
+当前 LLMKit 中 GPT 和 Qwen 的默认请求域名分别为 `api.hopeplay.online` 和 `maas.qianwenaiapi.com`。配置密钥前请核对服务提供方与目标地址。修改后重启 AI 服务并刷新页面，发送一条消息确认推理可用。
 
 </details>
 
